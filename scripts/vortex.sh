@@ -64,7 +64,7 @@ cmd_stop() {
     sudo systemctl stop "$UNIT" && ok "stopped (systemd)"
   fi
   touch /tmp/vortex-supervise.stop
-  pkill -f "$APP_DIR/.next/standalone/server.js" 2>/dev/null && ok "stopped (supervisor)"
+  pkill -f "server\.js" 2>/dev/null && ok "stopped (supervisor)"
   pkill -f "scripts/supervise.sh" 2>/dev/null
   return 0
 }
@@ -77,8 +77,10 @@ cmd_status() {
   printf '  port     %s\n' "$PORT"
   if running; then ok "http    reachable"; else bad "http    DOWN"; fi
   local pid
-  pid=$(pgrep -f "$APP_DIR/.next/standalone/server.js" | head -1)
-  [ -n "$pid" ] && ok "process pid $pid" || warn "no node process"
+  pid=$(pgrep -f "server\.js" | head -1)
+  if [ -n "$pid" ]; then ok "process pid $pid"
+  elif running; then printf '  process  hidden by sandbox (http answers fine)\n'
+  else warn "no node process"; fi
   if has_systemd && systemctl list-unit-files 2>/dev/null | grep -q "^$UNIT.service"; then
     printf '  unit     %s\n' "$(systemctl is-active $UNIT 2>/dev/null)"
   else
