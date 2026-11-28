@@ -101,7 +101,13 @@ export function parseR2Config(raw: string): R2ParsedConfig | { error: string } {
     const token = rest.split(/[\s,;]+/).map(t => t.replace(/^["':=,]+|["':=,]+$/g, '')).find(t => /^[a-z0-9][a-z0-9._-]{2,62}$/i.test(t) && !/^(account|bucket|id|r2)$/i.test(t) && !/^[a-f0-9]{32}$/i.test(t))
     if (token) bucket = token
   }
-  if (!/^[a-f0-9]{32}$/i.test(accountId)) return { error: 'Account ID not found — it is the 32-character hex under Cloudflare dashboard → R2 → Overview → Account details' }
+  if (!/^[a-f0-9]{32}$/i.test(accountId)) {
+    // S3-compatible providers (Joy, Wasabi, MinIO, DO Spaces) have no
+    // Cloudflare account id — the endpoint carries the routing instead.
+    const customEndpoint = /https:\/\/(?![a-f0-9]{32}\.r2\.cloudflarestorage\.com)[a-z0-9.-]+/i.test(text)
+    if (!customEndpoint) return { error: 'Account ID not found — it is the 32-character hex under Cloudflare dashboard → R2 → Overview → Account details' }
+    accountId = ''
+  }
   if (!bucket || !/^[a-z0-9][a-z0-9._-]{2,62}$/i.test(bucket)) return { error: 'Bucket name not found — create one in Cloudflare dashboard → R2 → Create bucket (e.g. cloud-agent), then paste its name here' }
   return { accountId, bucket }
 }
@@ -248,8 +254,16 @@ async function r2Fetch(
   const region =
     (st as any).region ||
     (/joy\.services/i.test(st.endpoint || '') ? 'default' : 'auto')
-  const { authorization } = sigv4Sign(method, pathForUri, query.toString(), host, body, creds, amzDate, region)
-  const url = `${origin}${pathForUri}${query.toString() ? `?${query.toString()}` : ''}`
+  // SigV4 wants the query sorted by key + RFC3986-encoded. URLSearchParams keeps
+  // insertion order, so "list-type=2&prefix=..&max-keys=100" signed a different
+  // string than it sent -> 403 on every list (Joy/Ceph reject, R2 was lenient).
+  const canonicalQuery = [...query.entries()]
+    .map(([k, v]) => [encodeURIComponent(k), encodeURIComponent(v)] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&')
+  const { authorization } = sigv4Sign(method, pathForUri, canonicalQuery, host, body, creds, amzDate, region)
+  const url = `${origin}${pathForUri}${canonicalQuery ? `?${canonicalQuery}` : ''}`
   const headers: Record<string, string> = {
     authorization,
     'x-amz-date': amzDate,
