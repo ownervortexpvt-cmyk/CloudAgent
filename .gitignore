@@ -47,3 +47,7 @@ backend-database/custom.db
 *.tgz
 npm-cache/
 db-rescue/
+
+# local nightly snapshots (never commit databases)
+backups/
+*.db.gz

@@ -1,0 +1,119 @@
+#cloud-config
+# ─────────────────────────────────────────────────────────────────────────────
+# Vortex Cloud Agent — first-boot provisioning for ANY Ubuntu 22.04/24.04 box.
+#
+# Free path (no card charge, free forever): Oracle Cloud "Always Free"
+#   Ampere A1 = 4 ARM cores / 24 GB RAM. Also fits GCP e2-micro (always free)
+#   and AWS t3.micro (12 months).
+#
+# Oracle Console → Compute → Create Instance →
+#   Shape: VM.Standard.A1.Flex (Always Free eligible)
+#   Image: Canonical Ubuntu 22.04
+#   Advanced options → Management → "Paste cloud-init script" → paste this file
+#   Then add an Ingress rule for TCP 12000 (or skip it and use a Cloudflare
+#   tunnel — see deploy/vps/README.md).
+# ─────────────────────────────────────────────────────────────────────────────
+package_update: true
+package_upgrade: false
+packages:
+  - git
+  - curl
+  - sqlite3
+  - build-essential
+  - ufw
+  - openssl
+
+write_files:
+  - path: /opt/vortex/shared/.env.template
+    permissions: '0600'
+    content: |
+      NODE_ENV=production
+      DATABASE_URL=file:/opt/vortex/shared/db/custom.db
+      PORT=12000
+      JWT_SECRET=
+      CLOUD_AGENT_SECRET=
+      ADMIN_TOKEN=
+      VORTEX_LIVE_DIR=/opt/vortex/current
+      VORTEX_GIT_DIR=/opt/vortex/shared/vortex-git
+      VORTEX_STATE_DIR=/opt/vortex/shared/.ecosystem
+      RAZORPAY_KEY_ID=
+      RAZORPAY_KEY_SECRET=
+      RAZORPAY_WEBHOOK_SECRET=
+      JOY_S3_ACCESS_KEY=
+      JOY_S3_SECRET_KEY=
+      JOY_S3_ENDPOINT=https://nz.in.s3.joy.services
+      JOY_S3_BUCKET=vortex-cloud-agent
+      JOY_S3_REGION=default
+      ECOSYSTEM_GIT_TOKEN=
+  - path: /etc/vortex-bootstrap.sh
+    permissions: '0755'
+    content: |
+      #!/usr/bin/env bash
+      # Vortex first-boot bootstrap — idempotent, no heredocs, safe to re-run.
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+
+      # ── swap (protects the build from an OOM kill on 1 GB free instances) ──
+      if ! swapon --show | grep -q swap; then
+        fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
+        chmod 600 /swapfile; mkswap /swapfile; swapon /swapfile
+        grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+      fi
+
+      # ── node 22 ──
+      if ! command -v node >/dev/null; then
+        curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+        apt-get install -y nodejs
+      fi
+
+      # ── app user + data dirs ──
+      id -u vortex >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash vortex
+      mkdir -p /opt/vortex/shared/db /opt/vortex/shared/uploads /opt/vortex/shared/projects /var/log/vortex
+      chown -R vortex:vortex /opt/vortex /var/log/vortex
+
+      # ── code ──
+      if [ ! -d /opt/vortex/current/.git ]; then
+        sudo -u vortex git clone --depth=1 -b "${BRANCH:-main}" "${REPO_URL}" /opt/vortex/current
+      fi
+      cd /opt/vortex/current
+
+      # ── secrets file lives OUTSIDE the checkout ──
+      if [ ! -f /opt/vortex/shared/.env ]; then
+        cp /opt/vortex/shared/.env.template /opt/vortex/shared/.env
+        sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" /opt/vortex/shared/.env
+        sed -i "s|^CLOUD_AGENT_SECRET=.*|CLOUD_AGENT_SECRET=$(openssl rand -hex 32)|" /opt/vortex/shared/.env
+        sed -i "s|^ADMIN_TOKEN=.*|ADMIN_TOKEN=$(openssl rand -hex 24)|" /opt/vortex/shared/.env
+        chown vortex:vortex /opt/vortex/shared/.env
+        chmod 600 /opt/vortex/shared/.env
+      fi
+
+      # ── build ──
+      sudo -u vortex npm install --no-audit --no-fund
+      sudo -u vortex npx prisma generate
+      sudo -u vortex env DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 npx next build
+      sudo -u vortex bash -c 'cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/ && cp -r prisma .next/standalone/'
+      rm -rf .next/standalone/db .next/standalone/uploads .next/standalone/projects
+      ln -sfn /opt/vortex/shared/db .next/standalone/db
+      ln -sfn /opt/vortex/shared/uploads .next/standalone/uploads
+      ln -sfn /opt/vortex/shared/projects .next/standalone/projects
+      [ -f /opt/vortex/shared/db/custom.db ] || sudo -u vortex npx prisma db push
+
+      # ── run it forever ──
+      install -m 644 deploy/vps/vortex-cloud-agent.service /etc/systemd/system/
+      systemctl daemon-reload
+      systemctl enable --now vortex-cloud-agent
+
+      # ── firewall ──
+      ufw allow OpenSSH || true
+      ufw allow 12000/tcp || true
+      ufw --force enable || true
+
+      echo "vortex ready -> http://$(hostname -I | awk '{print $1}'):12000"
+  - path: /etc/cron.d/vortex-backup
+    permissions: '0644'
+    content: |
+      17 3 * * * vortex cd /opt/vortex/current && ./scripts/vortex.sh backup >> /var/log/vortex/backup.log 2>&1
+
+runcmd:
+  - [ bash, -lc, "BRANCH=main REPO_URL=https://github.com/ownervortexpvt-cmyk/CloudAgent.git bash /etc/vortex-bootstrap.sh > /var/log/vortex-bootstrap.log 2>&1" ]
+  - [ bash, -lc, "tail -c 400 /var/log/vortex-bootstrap.log > /dev/ttyS0 || true" ]
