@@ -4,6 +4,7 @@
 #
 #    ./scripts/vortex.sh start | stop | restart | status | logs
 #    ./scripts/vortex.sh build | update | backup | restore <file> | doctor
+#    ./scripts/vortex.sh tunnel      # free public HTTPS URL, no card, no account
 #
 #  Everything Vortex needs lives in this directory: web, API, SQLite, CodeHub
 #  (own git), inbox/OTP, agent lanes, vault. No external service is required.
@@ -177,6 +178,35 @@ cmd_doctor() {
   return "$fails"
 }
 
+cmd_tunnel() {
+  local bin="${CLOUDFLARED:-$(command -v cloudflared || true)}"
+  if [ -z "$bin" ]; then
+    bad "cloudflared not found"
+    printf '  install it, then re-run:\n'
+    printf '    termux:  pkg install cloudflared\n'
+    printf '    linux:   curl -fsSL -o /usr/local/bin/cloudflared \\n'
+    printf '               https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /usr/local/bin/cloudflared\n'
+    return 1
+  fi
+  pkill -f "cloudflared tunnel --url" 2>/dev/null
+  say "opening a free public tunnel (no account, no card)"
+  ( setsid nohup "$bin" tunnel --url "http://127.0.0.1:$PORT" --no-autoupdate > "$LOG_DIR/tunnel.log" 2>&1 < /dev/null & )
+  local url=""
+  for _ in $(seq 1 30); do
+    url=$(grep -aoE 'https://[A-Za-z0-9.-]+trycloudflare\.com' "$LOG_DIR/tunnel.log" 2>/dev/null | head -1)
+    [ -n "$url" ] && break
+    sleep 2
+  done
+  if [ -n "$url" ]; then
+    ok "public: $url"
+    printf '  this URL changes when the tunnel restarts. For a permanent one, add it\n'
+    printf '  to a free Cloudflare account (email only) — see deploy/vps/README.md §5\n'
+  else
+    bad "tunnel did not come up — see $LOG_DIR/tunnel.log"
+    return 1
+  fi
+}
+
 cmd_urls() {
   say "urls"
   printf '  local   http://127.0.0.1:%s\n' "$PORT"
@@ -198,5 +228,6 @@ case "${1:-status}" in
   restore) cmd_restore "${2:-}" ;;
   doctor)  cmd_doctor ;;
   urls)    cmd_urls ;;
+  tunnel)  cmd_tunnel ;;
   *) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
