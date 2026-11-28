@@ -17,7 +17,15 @@ import fs from 'fs'
 import { NextRequest } from 'next/server'
 
 export const SESSION_COOKIE = 'ca_session'
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
+export const DEVICE_COOKIE = 'ca_device'
+/** v171 — PERMANENT LOGIN (owner order: "ekbar login korle ar login korte
+ * hobe na"): the session lives a FULL YEAR, and a separate 10-year device
+ * trust token auto-re-mints sessions after any server update/restart, so a
+ * returning user NEVER sees the login screen again (see middleware). */
+export const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000 // 365 days
+export const DEVICE_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000 // 10 years
+/** When a valid session is this close to expiry, middleware silently re-issues it. */
+export const SESSION_RENEW_THRESHOLD_MS = 60 * 24 * 60 * 60 * 1000 // renew inside 60 days left
 
 const SESSION_SECRET_KEY = 'session_secret'
 const REVOKED_HEADER = 'x-ca-lock-revoked' // same header the bridge already watches
@@ -81,13 +89,18 @@ async function signToken(userId: string, expiresAtMs: number): Promise<string> {
   return `v2.${userId}.${expiresAtMs}.${mac}`
 }
 
-function parseToken(token: string): { userId: string; expiresAtMs: number } | null {
+function parseToken(token: string, version: 'v2' | 'v3' = 'v2'): { userId: string; expiresAtMs: number } | null {
   const parts = String(token || '').split('.')
-  if (parts.length !== 4 || parts[0] !== 'v2') return null
+  if (parts.length !== 4 || parts[0] !== version) return null
   const [, userId, exp, mac] = parts
   const expiresAtMs = Number(exp)
   if (!userId || !Number.isFinite(expiresAtMs) || !mac) return null
   return { userId, expiresAtMs }
+}
+
+/** v171 — shape-only read for the middleware sliding renewal (no HMAC check). */
+export function parseTokenShape(token: string): { userId: string; expiresAtMs: number } | null {
+  return parseToken(token, 'v2')
 }
 
 /* ─── session CRUD ─── */
@@ -103,7 +116,13 @@ export async function createSession(userId: string, device: string, ip: string):
 /** Verify + resolve the session user. Returns null when anything is off (fail closed). */
 export async function verifySession(token: string | undefined | null): Promise<SessionUser | null> {
   const parsed = parseToken(String(token || ''))
-  if (!parsed) return null
+  if (!parsed) {
+    // v171 — device-trust channel: `v3` tokens mint sessions automatically.
+    // Used by the middleware so a returning user never re-logs-in.
+    const dev = await verifyDeviceToken(token)
+    if (dev) return dev
+    return null
+  }
   if (parsed.expiresAtMs < Date.now()) return null
   const secret = await getSessionSecret()
   const expected = crypto.createHmac('sha256', secret).update(`${parsed.userId}.${parsed.expiresAtMs}`).digest('hex')
@@ -278,8 +297,108 @@ export async function requireProjectOwner(req: NextRequest, projectId: string): 
 
 /* ─── session cookie setter (login/register responses) ─── */
 
+/** v172 — secure:'auto' — emit `; Secure` ONLY when the platform is actually
+ * served over https: the middleware stamps x-forwarded-proto once per
+ * request (markSecureCookies), CA_SECURE_COOKIES=1 force-overrides. Plain
+ * http (local dev, :3000 probes) keeps working unchanged. */
+export function markSecureCookies(forwardedProto: string | null | undefined): void {
+  ;(globalThis as unknown as { __caSecureCookies?: boolean }).__caSecureCookies =
+    String(forwardedProto || '').split(',')[0].trim().toLowerCase() === 'https'
+}
+
+function secureAuto(): string {
+  const secure =
+    (globalThis as unknown as { __caSecureCookies?: boolean }).__caSecureCookies === true ||
+    process.env.CA_SECURE_COOKIES === '1'
+  return secure ? '; Secure' : ''
+}
+
 export function sessionCookieHeader(token: string, expiresAt: Date): string {
-  // httpOnly would break nothing here, but the bridge keeps the header channel
-  // for embedded contexts; cookie stays SameSite=Lax so top-level flows work.
-  return `${SESSION_COOKIE}=${token}; Path=/; Expires=${expiresAt.toUTCString()}; SameSite=Lax`
+  // v172 — PERMANENT-LOGIN HARDENING: HttpOnly (client JS never reads this
+  // cookie — the embedded-preview bridge carries the token from the login
+  // JSON body via the x-ca-lock header, not document.cookie) + Secure auto
+  // + SameSite=Lax. The 365d lifetime is kept: Expires AND Max-Age now both
+  // carry it (Max-Age survives browser cookie caps better than Expires).
+  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000))
+  return `${SESSION_COOKIE}=${token}; Path=/; Expires=${expiresAt.toUTCString()}; Max-Age=${maxAge}; SameSite=Lax; HttpOnly${secureAuto()}`
+}
+
+/* ─── v171 — DEVICE TRUST TOKEN (login once, never again) ─── */
+
+async function signDeviceToken(userId: string, expiresAtMs: number): Promise<string> {
+  const secret = await getSessionSecret()
+  const mac = crypto.createHmac('sha256', secret).update(`device.${userId}.${expiresAtMs}`).digest('hex')
+  return `v3.${userId}.${expiresAtMs}.${mac}`
+}
+
+/**
+ * Verify a v3 device token against the AuthSession registry.
+ * Device rows are stored like sessions but with device='device-trust:<id>'.
+ * Returns the resolved user (auto-login) or null.
+ */
+export async function verifyDeviceToken(token: string | undefined | null): Promise<SessionUser | null> {
+  const parsed = parseToken(String(token || ''), 'v3')
+  if (!parsed) return null
+  if (parsed.expiresAtMs < Date.now()) return null
+  const secret = await getSessionSecret()
+  const expected = crypto.createHmac('sha256', secret).update(`device.${parsed.userId}.${parsed.expiresAtMs}`).digest('hex')
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(macOf(String(token)), 'hex'), Buffer.from(expected, 'hex'))) return null
+  } catch {
+    return null
+  }
+  const { db } = await import('@/lib/db')
+  const session = await db.authSession.findUnique({ where: { tokenHash: sha256Hex(String(token)) } }).catch(() => null)
+  if (!session || !String(session.device || '').startsWith('device-trust')) return null
+  const user = await db.authUser.findUnique({ where: { id: session.userId } }).catch(() => null)
+  if (!user || user.status !== 'active') return null
+  const planKind = user.planKind || 'free'
+  const rawExpiry = user.planExpiresAt ? new Date(user.planExpiresAt as unknown as string) : null
+  const expired = planKind === 'monthly' && rawExpiry !== null && rawExpiry.getTime() < Date.now()
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    plan: expired ? 'free' : user.plan,
+    planKind,
+    planExpiresAt: user.planExpiresAt ? String(user.planExpiresAt) : null,
+    status: user.status,
+  } as SessionUser
+}
+
+/** Create the 10-year device trust token (called at login/register). */
+export async function createDeviceToken(userId: string, device: string, ip: string): Promise<{ token: string; expiresAt: Date }> {
+  const { db } = await import('@/lib/db')
+  const expiresAt = new Date(Date.now() + DEVICE_TTL_MS)
+  const token = await signDeviceToken(userId, expiresAt.getTime())
+  await db.authSession.create({
+    data: {
+      tokenHash: sha256Hex(token),
+      userId,
+      device: `device-trust:${String(device).slice(0, 100)}`,
+      ip: ip.slice(0, 60),
+      expiresAt,
+    },
+  })
+  return { token, expiresAt }
+}
+
+export function deviceCookieHeader(token: string, expiresAt: Date): string {
+  // v172 — HttpOnly: ca_device is read ONLY server-side (middleware +
+  // /api/auth/me re-mint sessions from it); no client JS ever touches it, so
+  // hardening it costs nothing and shrinks the XSS surface of the 10y token.
+  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000))
+  return `${DEVICE_COOKIE}=${token}; Path=/; Expires=${expiresAt.toUTCString()}; Max-Age=${maxAge}; SameSite=Lax; HttpOnly${secureAuto()}`
+}
+
+/** Mint a fresh 1-year session for a device-trusted user (auto-login). */
+export async function mintSessionFromDevice(deviceToken: string): Promise<{ user: SessionUser; sessionToken: string; expiresAt: Date } | null> {
+  const user = await verifyDeviceToken(deviceToken)
+  if (!user) return null
+  const { db } = await import('@/lib/db')
+  const row = await db.authSession.findUnique({ where: { tokenHash: sha256Hex(String(deviceToken)) } }).catch(() => null)
+  if (!row) return null
+  const session = await createSession(user.id, `auto-login (${String(row.device).slice(12, 60)})`, row.ip || 'device')
+  return { user, sessionToken: session.token, expiresAt: session.expiresAt }
 }
