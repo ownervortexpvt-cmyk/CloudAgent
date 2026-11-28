@@ -417,7 +417,7 @@ export function AgentPanel({ projectId, providerId, defaultModel, fullHeight }: 
 
       // 2) desktop notification (existing behaviour)
       if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification('Cloud Agent', { body: `${okRun ? '✅ Run finished' : '❌ Run failed'} — ${detail}`.slice(0, 180), tag: 'ca-run-end' })
+        new Notification('Vortex Cloud Agent', { body: `${okRun ? '✅ Run finished' : '❌ Run failed'} — ${detail}`.slice(0, 180), tag: 'ca-run-end' })
       }
 
       // 3) title flash until the user looks back at this tab
@@ -979,7 +979,7 @@ export function AgentPanel({ projectId, providerId, defaultModel, fullHeight }: 
       >
         <div className="flex items-center gap-2">
           <Bot className="w-3.5 h-3.5 text-primary" />
-          <span className="text-xs font-semibold uppercase tracking-wider">Cloud Agent</span>
+          <span className="text-xs font-semibold uppercase tracking-wider">Vortex Cloud Agent</span>
           {defaultModel && <Badge variant="outline" className="text-[10px] py-0 h-4">{defaultModel}</Badge>}
           {running && <Badge variant="outline" className="text-[10px] py-0 h-4 ca-bg-building ca-status-building">Working...</Badge>}
           <Badge variant="outline" className="hidden sm:inline-flex text-[10px] py-0 h-4 text-muted-foreground">
