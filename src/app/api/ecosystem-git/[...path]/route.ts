@@ -4,6 +4,7 @@ import {
   ECOSYSTEM_REPO_DIR,
   ECOSYSTEM_REPO_NAME,
   ecoTokenFromRequest,
+  ensureEcosystemRepo,
   verifyEcoToken,
 } from '@/lib/ecosystem-git'
 
@@ -66,6 +67,8 @@ async function handle(req: NextRequest, method: 'GET' | 'POST') {
   const gitProto = req.headers.get('git-protocol') || undefined
   const contentEncoding = req.headers.get('content-encoding') || undefined
   const contentType = req.headers.get('content-type') || undefined
+
+  await ensureEcosystemRepo()
 
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),

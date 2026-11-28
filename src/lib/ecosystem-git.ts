@@ -18,15 +18,17 @@
  * Only sha256(token) is stored — the plaintext is shown exactly once.
  */
 import crypto from 'crypto'
+import { spawn } from 'child_process'
 import { promises as fs } from 'fs'
 import path from 'path'
 import { db } from '@/lib/db'
 
-export const ECOSYSTEM_REPO_DIR = '/home/z/my-project/vortex-git'
+const LIVE_DIR = process.env.VORTEX_LIVE_DIR || '/home/z/my-project'
+export const ECOSYSTEM_REPO_DIR = process.env.VORTEX_GIT_DIR || path.join(LIVE_DIR, 'vortex-git')
 export const ECOSYSTEM_BARE = path.join(ECOSYSTEM_REPO_DIR, 'vortex-ecosystem.git')
-export const ECOSYSTEM_LIVE = '/home/z/my-project'
+export const ECOSYSTEM_LIVE = LIVE_DIR
 export const ECOSYSTEM_TOKENS_KEY = 'ecosystem_git_tokens'
-export const ECOSYSTEM_STATE_DIR = '/home/z/my-project/.ecosystem'
+export const ECOSYSTEM_STATE_DIR = process.env.VORTEX_STATE_DIR || path.join(LIVE_DIR, '.ecosystem')
 export const ECOSYSTEM_DEPLOY_STATE = path.join(ECOSYSTEM_STATE_DIR, 'deploy-state.json')
 export const ECOSYSTEM_DEPLOY_HISTORY = path.join(ECOSYSTEM_STATE_DIR, 'deploy-history.json')
 export const ECOSYSTEM_REPO_NAME = 'vortex-ecosystem.git'
@@ -39,6 +41,24 @@ export interface EcosystemToken {
   createdAt: number
   lastUsedAt?: number
   lastUsedIp?: string
+}
+
+/* ─────────────────────────── repo provisioning ─────────────────────────── */
+
+/** Create the bare repo on first use — a fresh machine has no /home/z/my-project. */
+export async function ensureEcosystemRepo(): Promise<void> {
+  await fs.mkdir(ECOSYSTEM_REPO_DIR, { recursive: true })
+  try {
+    await fs.access(path.join(ECOSYSTEM_BARE, 'HEAD'))
+    return
+  } catch {
+    /* not initialised yet */
+  }
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn('git', ['init', '--bare', ECOSYSTEM_BARE])
+    p.on('error', reject)
+    p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`git init --bare failed (${code})`))))
+  })
 }
 
 /* ─────────────────────────── token store ─────────────────────────── */
