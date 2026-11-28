@@ -24,7 +24,7 @@
  *  5. activate deletes EVERY cache that isn't the current one, so upgrading
  *     phones drop their stale shells on the next load
  */
-const CACHE = 'ca-builder-v22' // v124: ultra speed pass + hot indexes + orphan sweep
+const CACHE = 'ca-builder-v23' // v124: ultra speed pass + hot indexes + orphan sweep
 const SHELLS = ['/', '/lock', '/manifest.webmanifest', '/icon.svg']
 const STALE_MS = 30 * 60 * 1000 // 30 min — older cached shells are "stale"
 const NET_TIMEOUT_MS = 10_000 // shells only — APIs bypass this worker
@@ -61,6 +61,7 @@ button{background:#f59e0b;color:#111;border:0;border-radius:10px;padding:12px 22
 <body><div class="box"><h1>⚠️ The saved copy of this app is stale</h1>
 <p>The network is unreachable right now, and the copy saved on this phone is <b>${ageMinutes} min</b> old — it may be missing newer features, so it was not opened automatically.</p>
 <button onclick="location.replace(${JSON.stringify(retryTo)})">Retry now</button>
+<button onclick="location.replace(${JSON.stringify(retryTo + (retryTo.includes('?') ? '&' : '?') + 'saved=1')})" style="background:#374151;color:#e5e7eb;margin-top:10px">Open the saved copy anyway</button>
 <p class="small">Auto-retrying every 15s… (attempt <span id="n">1</span>). If this keeps failing, the builder server is probably restarting — wait a moment.</p>
 <script>var n=1;setInterval(function(){n++;var e=document.getElementById('n');if(e)e.textContent=n;location.replace(${JSON.stringify(retryTo)})},15000);</script>
 </div></body></html>`
@@ -129,6 +130,14 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname === '/' || url.pathname === '/lock') {
     e.respondWith(
       (async () => {
+        // explicit escape hatch — the owner tapped "open the saved copy anyway"
+        // (and ?retry=… must still find the shell: the cache key has no query)
+        const cacheKey = url.origin + url.pathname
+        const cachedShell = () => caches.match(cacheKey).then(m => m || caches.match(req)).then(m => m || null)
+        if (url.searchParams.get('saved') === '1') {
+          const hit = await cachedShell()
+          if (hit) return hit
+        }
         let res = null
         try {
           res = await fetch(req, { redirect: 'manual', signal: AbortSignal.timeout(NET_TIMEOUT_MS) })
@@ -148,7 +157,7 @@ self.addEventListener('fetch', (e) => {
         }
         // network failed / gateway error — decide HONESTLY what to serve
         const age = await shellAgeMs()
-        const hit = await caches.match(req).then(m => m || null)
+        const hit = await cachedShell()
         if (!hit) {
           // nothing cached at all → plain offline note (not a fake app)
           return honestInterstitial(0, url.pathname + '?retry=' + Date.now())

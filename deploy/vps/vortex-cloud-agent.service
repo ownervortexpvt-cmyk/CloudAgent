@@ -1,0 +1,28 @@
+[Unit]
+Description=Vortex Cloud Agent (Next.js standalone)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=vortex
+Group=vortex
+WorkingDirectory=/opt/vortex/current/.next/standalone
+EnvironmentFile=/opt/vortex/shared/.env
+Environment=NODE_ENV=production
+Environment=HOSTNAME=0.0.0.0
+Environment=PORT=12000
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=3
+# survive a bad deploy / runaway agent: memory cap + OOM protection order
+MemoryMax=3G
+OOMScoreAdjust=-500
+KillSignal=SIGTERM
+TimeoutStopSec=20
+StandardOutput=append:/var/log/vortex/app.log
+StandardError=append:/var/log/vortex/app.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+# Named tunnel config — the URL NEVER changes again, so the PWA, the
+# Cloudflare Pages worker and every bookmark keep working after a reboot.
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  - hostname: REPLACE_WITH_YOUR_DOMAIN
+    service: http://127.0.0.1:12000
+  - service: http_status:404
