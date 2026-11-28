@@ -34,6 +34,11 @@ const PUBLIC_PATHS = [
   '/refund',
   '/contact',
   '/api/auth/',
+  // v178 — the server's own message channel: device-scoped by an httpOnly
+  // `vortex_inbox` cookie (24 random bytes), so a signed-out browser can read
+  // exactly its own inbox and nothing else.
+  '/api/messages',
+  '/messages',
   // v153 — SEO: crawlers (Googlebot/Bingbot) must reach robots.txt + sitemap
   // WITHOUT a session — they can never log in. Both files leak zero data.
   '/robots.txt',
@@ -70,6 +75,8 @@ const PUBLIC_PATHS = [
   // its own ecosystem-token gate (Basic password / header / ?token=) on
   // every request, same contract as /api/backup-download.
   '/api/ecosystem-git',
+  '/api/messages',
+  '/messages',
 ]
 
 function isPublicPath(pathname: string): boolean {
@@ -99,6 +106,8 @@ const GATE_PUBLIC = [
   '/sites/',
   // v152 — git transport: token-gated inside the route (see above)
   '/api/ecosystem-git',
+  '/api/messages',
+  '/messages',
   // v153 — crawler plumbing stays public even behind the private gate
   '/robots.txt',
   '/sitemap.xml',
@@ -130,6 +139,8 @@ const MAINTENANCE_BYPASS = [
   '/builder-icon-512.png',
   // v152 — owner pushing code must work even during maintenance mode
   '/api/ecosystem-git',
+  '/api/messages',
+  '/messages',
 ]
 
 function maintenanceBypassed(pathname: string): boolean {

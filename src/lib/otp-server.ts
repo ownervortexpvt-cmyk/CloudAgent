@@ -18,8 +18,9 @@
 import crypto from 'crypto'
 import { db } from '@/lib/db'
 import { getSmtpConfig, sendEmail } from '@/lib/email'
+import { isDeviceId, sendMessage } from '@/lib/inbox'
 
-export type OtpChannel = 'email' | 'sms' | 'whatsapp'
+export type OtpChannel = 'email' | 'sms' | 'whatsapp' | 'inbox'
 
 export const OTP_TTL_MS = 5 * 60 * 1000
 export const OTP_COOLDOWN_MS = 60 * 1000
@@ -62,6 +63,10 @@ const hashOtp = (code: string, salt: string) =>
 export function normalizeTarget(channel: OtpChannel, raw: string): { ok: true; target: string } | { ok: false; error: string } {
   const v = String(raw || '').trim()
   if (!v) return { ok: false, error: 'A destination is required.' }
+  if (channel === 'inbox') {
+    if (!isDeviceId(v)) return { ok: false, error: 'Unknown device — reload the page and try again.' }
+    return { ok: true, target: v }
+  }
   if (channel === 'email') {
     const email = v.toLowerCase()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { ok: false, error: 'That email address does not look valid.' }
@@ -76,6 +81,7 @@ export function normalizeTarget(channel: OtpChannel, raw: string): { ok: true; t
 }
 
 export function maskTarget(channel: OtpChannel, target: string): string {
+  if (channel === 'inbox') return 'in-app inbox'
   if (channel === 'email') {
     const [u, d] = target.split('@')
     if (!d) return target
@@ -150,11 +156,14 @@ export async function requestOtp(opts: {
   channel: OtpChannel
   target: string
   purpose?: string
+  /** Display label only (the phone/email the user typed) — never used for auth. */
+  label?: string
 }): Promise<
   | { ok: true; requestId: string; expiresInSeconds: number; delivered: boolean; delivery: string; demoCode?: string }
   | { ok: false; error: string; retryAfterSeconds?: number }
 > {
-  const channel: OtpChannel = opts.channel === 'sms' || opts.channel === 'whatsapp' ? opts.channel : 'email'
+  const channel: OtpChannel =
+    opts.channel === 'sms' || opts.channel === 'whatsapp' || opts.channel === 'inbox' ? opts.channel : 'email'
   const norm = normalizeTarget(channel, opts.target)
   if (!norm.ok) return { ok: false, error: norm.error }
   const target = norm.target
@@ -183,7 +192,19 @@ export async function requestOtp(opts: {
   let delivered = false
   let delivery = 'outbox'
 
-  if (channel === 'email') {
+  if (channel === 'inbox') {
+    // The server itself is the carrier: the code is written to this device's
+    // inbox and read back over the same connection it arrived on.
+    const stored2 = await sendMessage(target, {
+      kind: 'otp',
+      title: 'Your verification code',
+      body: `Your Vortex Cloud Agent code is ${code}. It expires in 5 minutes.`,
+      code,
+      exp: stored.exp,
+    })
+    delivered = Boolean(stored2)
+    delivery = stored2 ? 'inbox' : 'inbox:failed'
+  } else if (channel === 'email') {
     const smtp = await getSmtpConfig().catch(() => null)
     if (smtp) {
       const sent = await sendEmail({
@@ -210,7 +231,7 @@ export async function requestOtp(opts: {
   await pushOutbox({
     id: requestId,
     channel,
-    target: maskTarget(channel, target),
+    target: channel === 'inbox' ? String(opts.label || 'in-app inbox').slice(0, 40) : maskTarget(channel, target),
     purpose,
     code: delivered ? undefined : code,
     delivered,
@@ -232,7 +253,8 @@ export async function requestOtp(opts: {
 }
 
 export async function verifyOtp(opts: { channel: OtpChannel; target: string; code: string }): Promise<{ ok: true } | { ok: false; error: string }> {
-  const channel: OtpChannel = opts.channel === 'sms' || opts.channel === 'whatsapp' ? opts.channel : 'email'
+  const channel: OtpChannel =
+    opts.channel === 'sms' || opts.channel === 'whatsapp' || opts.channel === 'inbox' ? opts.channel : 'email'
   const norm = normalizeTarget(channel, opts.target)
   if (!norm.ok) return { ok: false, error: norm.error }
   const target = norm.target
