@@ -18,11 +18,17 @@ if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -
 fi
 node -v
 
+if [ -f "$APP_DIR/.next/standalone/server.js" ] && [ "${FORCE:-0}" != "1" ]; then
+  echo "== already built ($APP_DIR) — skipping install/build, set FORCE=1 to rebuild =="
+  exit 0
+fi
+
 echo "== unpack =="
 rm -rf "$APP_DIR" && mkdir -p "$APP_DIR"
 tar xzf /root/vortex-app.tgz -C "$APP_DIR"
 cd "$APP_DIR"
 mkdir -p db projects
+[ -f .env ] || { [ -f /vortex.env ] && cp /vortex.env .env; }
 
 if [ ! -f .env ]; then
   echo "!! $APP_DIR/.env missing — copy it up first, then rerun" >&2
