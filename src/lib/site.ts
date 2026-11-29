@@ -13,4 +13,10 @@ export const SITE = {
   country: 'India',
   madeIn: 'Made in India for Indian builders',
   responseTime: 'within 24 hours',
+  ownerName: 'HONAB ALI',
+  grievanceEmail: 'owner.vortex.pvt@gmail.com',
+  grievanceAck: '72 hours',
+  grievanceResolve: '15 days',
+  takedownWindow: '36 hours',
+  policyVersion: '2026-11-29',
 }

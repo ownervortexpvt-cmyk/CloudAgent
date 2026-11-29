@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { SITE } from '@/lib/site'
 
 export const metadata = {
   title: 'Legal, privacy and grievance — Vortex Cloud Agent',
@@ -49,7 +50,7 @@ export default function LegalPage() {
       </Section>
 
       <Section title="Who processes your data">
-        <Row label="Controller">Md Honab Ali, owner of Vortex Cloud Agent, India.</Row>
+        <Row label="Controller">{SITE.ownerName}, owner of {SITE.name}, {SITE.country}.</Row>
         <Row label="Hosting">Hardware chosen by the owner. Project files live on that machine and, when the vault is on, in a private bucket.</Row>
         <Row label="Edge">Cloudflare for TLS and tunnel ingress; no request bodies retained.</Row>
         <Row label="Payments">Razorpay. Card and UPI details never reach this app — only the order reference and status.</Row>
@@ -66,12 +67,12 @@ export default function LegalPage() {
       </Section>
 
       <Section title="Grievance officer — IT Rules 2021 & DPDP Act 2023">
-        <Row label="Officer">Md Honab Ali</Row>
-        <Row label="Email">owner.vortex.pvt@gmail.com — subject “Grievance”</Row>
-        <Row label="Acknowledge">Within 72 hours</Row>
-        <Row label="Resolve">Within 15 days</Row>
+        <Row label="Officer">{SITE.ownerName}</Row>
+        <Row label="Email">{SITE.grievanceEmail} — subject “Grievance”</Row>
+        <Row label="Acknowledge">Within {SITE.grievanceAck}</Row>
+        <Row label="Resolve">Within {SITE.grievanceResolve}</Row>
         <Row label="Escalation">Reply “ESCALATE” on the same thread after 15 days.</Row>
-        <Row label="Takedown">Unlawful content removed within 36 hours of a valid order.</Row>
+        <Row label="Takedown">Unlawful content removed within {SITE.takedownWindow} of a valid order.</Row>
       </Section>
 
       <Section title="Children">
