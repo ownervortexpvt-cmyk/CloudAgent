@@ -200,8 +200,22 @@ cmd_tunnel() {
   done
   if [ -n "$url" ]; then
     ok "public: $url"
-    printf '  this URL changes when the tunnel restarts. For a permanent one, add it\n'
-    printf '  to a free Cloudflare account (email only) — see deploy/vps/README.md §5\n'
+    printf '%s\n' "$url" > "$LOG_DIR/tunnel_url.txt"
+
+    # Tell the fixed-address door where we are now (deploy/cf-worker).
+    load_env
+    if [ -n "${VORTEX_DOOR:-}" ] && [ -n "${VORTEX_DOOR_SECRET:-}" ]; then
+      if curl -fsS --max-time 15 -o /dev/null -X POST "$VORTEX_DOOR/__register" \
+           -H "content-type: application/json" -H "x-vortex-secret: $VORTEX_DOOR_SECRET" \
+           -d "{\"url\":\"$url\"}"; then
+        ok "door: $VORTEX_DOOR  (permanent address, points here now)"
+      else
+        warn "door registration failed — check VORTEX_DOOR / VORTEX_DOOR_SECRET"
+      fi
+    else
+      printf '  this URL changes when the tunnel restarts. For a permanent address,\n'
+      printf '  deploy deploy/cf-worker once (free, email only) — see its README.\n'
+    fi
   else
     bad "tunnel did not come up — see $LOG_DIR/tunnel.log"
     return 1

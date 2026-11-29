@@ -37,11 +37,18 @@ else
   echo "  ! also disable battery optimisation for Termux in Android settings"
 fi
 
-say "3/6 build"
+say "3/6 swap + build (4 GB phones OOM without this)"
+if [ "$TERMUX" = 1 ] && [ ! -f "$HOME/vortex.swap" ]; then
+  echo "  creating a 2 GB swap file"
+  dd if=/dev/zero of="$HOME/vortex.swap" bs=1M count=2048 2>/dev/null || true
+  mkswap "$HOME/vortex.swap" >/dev/null 2>&1 || true
+  swapon "$HOME/vortex.swap" 2>/dev/null || echo "  (swap needs root on this device — continuing)"
+fi
+free -m 2>/dev/null | head -2 || true
 cd "$APP"
 npm install --no-audit --no-fund
 npx prisma generate
-DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=2048 npx next build
+DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=1536 npx next build
 cp -r .next/static .next/standalone/.next/ 2>/dev/null || true
 cp -r public .next/standalone/ 2>/dev/null || true
 cp -r prisma .next/standalone/ 2>/dev/null || true
@@ -61,6 +68,20 @@ CLOUDFLARED="$(command -v cloudflared || true)" bash scripts/vortex.sh tunnel ||
     bash scripts/vortex.sh tunnel
   fi
 }
+
+say "7/7 survive reboots and screen-off"
+mkdir -p "$HOME/.termux/boot"
+cat > "$HOME/.termux/boot/vortex-boot.sh" <<'BOOT'
+#!/data/data/com.termux/files/usr/bin/bash
+# Termux:Boot — runs after the phone restarts, before anyone opens the app.
+termux-wake-lock
+[ -f "$HOME/vortex.swap" ] && swapon "$HOME/vortex.swap" 2>/dev/null
+cd "$HOME/vortex" || exit 1
+./scripts/vortex.sh start
+BOOT
+chmod +x "$HOME/.termux/boot/vortex-boot.sh"
+echo "  boot hook: ~/.termux/boot/vortex-boot.sh  (needs the Termux:Boot app)"
+echo "  also: Android settings → Apps → Termux → Battery → Unrestricted"
 
 cat <<NEXT
 
