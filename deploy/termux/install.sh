@@ -48,7 +48,7 @@ free -m 2>/dev/null | head -2 || true
 cd "$APP"
 npm install --no-audit --no-fund
 npx prisma generate
-DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=1536 npx next build
+DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=1536 npx next build --webpack
 cp -r .next/static .next/standalone/.next/ 2>/dev/null || true
 cp -r public .next/standalone/ 2>/dev/null || true
 cp -r prisma .next/standalone/ 2>/dev/null || true

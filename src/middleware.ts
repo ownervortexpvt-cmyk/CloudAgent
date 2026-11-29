@@ -33,6 +33,9 @@ const PUBLIC_PATHS = [
   '/privacy',
   '/refund',
   '/contact',
+  '/legal',
+  '/account',
+  '/api/consent',
   '/api/auth/',
   // v178 — the server's own message channel: device-scoped by an httpOnly
   // `vortex_inbox` cookie (24 random bytes), so a signed-out browser can read

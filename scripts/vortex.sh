@@ -40,7 +40,7 @@ cmd_build() {
   say "build"
   load_env
   cd "$APP_DIR" || exit 1
-  DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 npx next build || { bad "build failed"; exit 1; }
+  DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 npx next build --webpack || { bad "build failed"; exit 1; }
   cp -r .next/static .next/standalone/.next/ 2>/dev/null
   cp -r public .next/standalone/ 2>/dev/null
   cp -r prisma .next/standalone/ 2>/dev/null

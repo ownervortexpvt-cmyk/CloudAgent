@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/sonner";
 import LockTokenBridge from "@/components/cloud-agent/LockTokenBridge";
 import UpdateNotifier from "@/components/cloud-agent/UpdateNotifier";
 import ChunkGuard from "@/components/cloud-agent/ChunkGuard";
+import ConsentBanner from '@/components/consent-banner';
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -55,6 +56,7 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >
         {children}
+        <ConsentBanner />
         <Toaster />
         {/* v147 — clears stale-chunk auto-reload guards 12s after a healthy
             load so every future restart error auto-recovers again. */}

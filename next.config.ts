@@ -1,6 +1,21 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Compliance pack: the headers every privacy regime expects, set once here
+  // so no route can forget them (HSTS, no sniffing, no framing, no referrer
+  // leakage, no device permissions we never ask for).
+  async headers() {
+    const common = [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(self)' },
+      { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+      { key: 'X-Permitted-Cross-Domain-Policies', value: 'none' },
+    ]
+    return [{ source: '/:path*', headers: common }]
+  },
+
   // v124 — HARDENING: Turbopack used to infer the workspace root by walking
   // up from src/app looking for a lockfile; when node_modules was left in a
   // partial state (bun install OOM-killed mid-extract during a parallel
