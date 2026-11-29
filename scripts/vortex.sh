@@ -245,10 +245,18 @@ cmd_publish() {
   branch=$(git rev-parse --abbrev-ref HEAD)
   local eco="${ECOSYSTEM_GIT_TOKEN:-}"
   if [ -n "$eco" ]; then
-    if GIT_TERMINAL_PROMPT=0 git push "http://vortex:${eco}@127.0.0.1:${PORT}/api/ecosystem-git/vortex-ecosystem.git" "$branch:refs/heads/$branch" >/dev/null 2>&1; then
+    # CodeHub is this app's own git server, so it can only accept a push while the
+    # app is up. A dead server used to be reported as a stale token, which sent
+    # people off to mint a new one for no reason.
+    local hub="http://127.0.0.1:${PORT}/api/ecosystem-git/vortex-ecosystem.git"
+    local probe
+    probe=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "$hub/info/refs?service=git-upload-pack" 2>/dev/null || echo 000)
+    if [ "$probe" = "000" ]; then
+      warn "codehub skipped — app not answering on :${PORT} (run: ./scripts/vortex.sh start)"
+    elif GIT_TERMINAL_PROMPT=0 git push "http://vortex:${eco}@127.0.0.1:${PORT}/api/ecosystem-git/vortex-ecosystem.git" "$branch:refs/heads/$branch" >/dev/null 2>&1; then
       ok "codehub  $branch $(git rev-parse --short HEAD)"
     else
-      warn "codehub push failed (token stale? Admin → Code Hub → create token)"
+      warn "codehub rejected the push ($probe) — token stale? Admin → Code Hub → create token"
     fi
   else
     warn "no ECOSYSTEM_GIT_TOKEN in .env — code hub skipped"
