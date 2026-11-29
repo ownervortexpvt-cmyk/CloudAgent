@@ -250,7 +250,8 @@ cmd_publish() {
     # people off to mint a new one for no reason.
     local hub="http://127.0.0.1:${PORT}/api/ecosystem-git/vortex-ecosystem.git"
     local probe
-    probe=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "$hub/info/refs?service=git-upload-pack" 2>/dev/null || echo 000)
+    probe=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "$hub/info/refs?service=git-upload-pack" 2>/dev/null)
+    [ -n "$probe" ] || probe=000
     if [ "$probe" = "000" ]; then
       warn "codehub skipped — app not answering on :${PORT} (run: ./scripts/vortex.sh start)"
     elif GIT_TERMINAL_PROMPT=0 git push "http://vortex:${eco}@127.0.0.1:${PORT}/api/ecosystem-git/vortex-ecosystem.git" "$branch:refs/heads/$branch" >/dev/null 2>&1; then
