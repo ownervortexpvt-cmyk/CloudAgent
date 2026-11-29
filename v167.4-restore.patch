@@ -1,0 +1,963 @@
+From f437243c0a25a5dc7d16dc26ec07d00ea4acaa42 Mon Sep 17 00:00:00 2001
+From: openhands <openhands@all-hands.dev>
+Date: Fri, 27 Nov 2026 23:59:24 +0000
+Subject: [PATCH] v167.4: restore lost runtime/recovery files + repeatable
+ Pages deploy
+
+The v167 rewrite dropped operational files that the platform needs to
+survive a sandbox reset: README.md, RUNBOOK.md, .env.example and the
+boot/snapshot/vault/sync scripts. Restore them from v177 and make the
+push targets env-overridable so they also work off-sandbox.
+
+- restore README.md, RUNBOOK.md, .env.example
+- restore scripts/boot-restore.sh, db-guard.js, db-snapshot.cjs,
+  vault-seal.cjs, vault-unseal.cjs, sync-remotes.mjs
+- sync-remotes: CODEHUB_URL / GITHUB_BACKUP_URL / VORTEX_SECRETS_FILE
+  env overrides; backup repo default fixed to ownervortexpvt-cmyk
+- add scripts/cf-deploy.sh (patch worker origin + wrangler pages deploy)
+
+Co-authored-by: openhands <openhands@all-hands.dev>
+---
+ .env.example             |  67 ++++++++++++
+ README.md                |  96 +++++++++++++++++
+ RUNBOOK.md               |  37 +++++++
+ scripts/boot-restore.sh  |  29 +++++
+ scripts/cf-deploy.sh     |  40 +++++++
+ scripts/db-guard.js      |  62 +++++++++++
+ scripts/db-snapshot.cjs  | 222 +++++++++++++++++++++++++++++++++++++++
+ scripts/sync-remotes.mjs | 148 ++++++++++++++++++++++++++
+ scripts/vault-seal.cjs   |  61 +++++++++++
+ scripts/vault-unseal.cjs |  96 +++++++++++++++++
+ 10 files changed, 858 insertions(+)
+ create mode 100644 .env.example
+ create mode 100644 README.md
+ create mode 100644 RUNBOOK.md
+ create mode 100755 scripts/boot-restore.sh
+ create mode 100755 scripts/cf-deploy.sh
+ create mode 100644 scripts/db-guard.js
+ create mode 100644 scripts/db-snapshot.cjs
+ create mode 100644 scripts/sync-remotes.mjs
+ create mode 100644 scripts/vault-seal.cjs
+ create mode 100644 scripts/vault-unseal.cjs
+
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..dc0fa0a
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,67 @@
++# Vortex Cloud Agent — environment template (v168)
++# Copy to .env and fill in. NEVER commit the real .env or .secrets/.
++# Every value below ships EMPTY on purpose — names only.
++
++# ─── Core (required) ────────────────────────────────────────────────
++DATABASE_URL=file:./db/cloudagent.db
++JWT_SECRET=
++CLOUD_AGENT_SECRET=
++ADMIN_TOKEN=
++CA_OWNER_RECOVERY_KEY=
++
++# ─── Storage paths (optional — sane defaults inside the sandbox) ───
++# PROJECTS_DIR=
++# DB_FILE=
++# DOWNLOAD_DIR=
++# CA_RUNTIME=
++
++# ─── Email (optional — admin email + verification flows) ───────────
++# SMTP_HOST=
++# SMTP_PORT=
++# SMTP_SECURE=
++# SMTP_USER=
++# SMTP_PASS=
++# SMTP_FROM=
++
++# ─── Payments (optional — Razorpay + UPI billing) ──────────────────
++# RAZORPAY_KEY_ID=
++# RAZORPAY_KEY_SECRET=
++# RAZORPAY_WEBHOOK_SECRET=
++
++# ─── Local AI runtime (optional — zero-key open-source models) ─────
++# LOCAL_AI_BASE_URL=http://127.0.0.1:11434
++# LOCAL_AI_AUTOSTART_CMD=
++# LOCAL_AI_LOG=
++
++# ─── 8 permanent AI lanes (v168) ───────────────────────────────────
++# Keep-alive ping gap per lane, ms. Default 600000 (10 min). 0 disables pings.
++# CA_LANE_HEARTBEAT_MS=600000
++# Swarm per-provider concurrency (default 4)
++# SWARM_LANE_CONCURRENCY=
++
++# ─── Publish tunnel → Cloudflare Pages (set on the build server) ───
++# CLOUDFLARE_API_TOKEN=
++# CLOUDFLARE_ACCOUNT_ID=
++# CF_PAGES_PROJECT=vortex-cloud-agent
++
++# ─── Sync (scripts/sync-remotes.mjs) ───────────────────────────────
++# GITHUB_TOKEN=          # backup push to github.com/ownervortexpvt-cmyk/CloudAgent
++# ECOSYSTEM_GIT_TOKEN=   # primary push to the CodeHub (or .secrets ecosystemToken)
++
++# ─── Generated-app template wiring (used ONLY inside built apps) ───
++# FIREBASE_API_KEY= FIREBASE_PROJECT_ID= FIREBASE_APP_ID= FIREBASE_AUTH_DOMAIN=
++# FIREBASE_MESSAGING_SENDER_ID= FIREBASE_STORAGE_BUCKET= FIREBASE_SERVICE_KEY=
++# SUPABASE_URL= SUPABASE_ANON_KEY= SUPABASE_SERVICE_KEY=
++# STRIPE_SECRET_KEY=
++# NEXT_PUBLIC_SUPABASE_URL= NEXT_PUBLIC_SUPABASE_ANON_KEY=
++# NEXT_PUBLIC_AGORA_APP_ID=
++# GOOGLE_MAPS_API_KEY= NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=
++
++# ─── v171 — Joy Service S3 (BOOTEX publish + DB snapshots) ─────────────
++# JOY_S3_ACCESS_KEY=        # or .secrets joyAccessKey
++# JOY_S3_SECRET_KEY=        # or .secrets joySecretKey
++# JOY_S3_ENDPOINT=https://nz.in.s3.joy.services
++
++# ─── v171 — durable anti-destroy stores ────────────────────────────────
++# Sealed vault lives at deploy/sealed-vault/vortex-vault.bin (committed).
++# /home/sync/db-snapshots + /home/sync/vortex-secrets are written hourly.
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..f464c64
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,96 @@
++# ⚡ Vortex Cloud Agent
++
++> **Don't prompt a chatbot. Command an army of 1,000 agents.**
++> Self-hosted AI app-builder SaaS — Next.js 16 App Router, 8 built-in frontier models, zero external editor dependency.
++
++<br>
++
++<div align="center">
++
++## 🚀 ONE-CLICK ENTRY
++
++| | |
++|:---:|:---|
++| **[⬡ OPEN VORTEX CLOUD AGENT](https://vortex-cloud-agent.pages.dev/)** | Live platform |
++| **[⑂ OPEN CODEHUB](https://vortex-cloud-agent.pages.dev/dashboard)** | Private · owner login required |
++
++<br>
++
++`Made in India for Indian builders · Razorpay secured`
++
++</div>
++
++<br>
++
++## 🔐 Private Access (owner only)
++
++The **CODEHUB** button above is **private** — it is protected by the platform's own auth:
++
++1. Click `⑂ OPEN CODEHUB` → you land on the login screen
++2. Sign in with the owner admin account → CODEHUB opens directly
++3. From inside CODEHUB: push code → deploy → live, without ever leaving Vortex
++
++> Only the owner admin account can enter. Everyone else sees the public landing page.
++
++<br>
++
++## 🧬 What is Vortex Cloud Agent?
++
++Vortex is a **self-hosted AI app-builder** — the AI agents that build your apps run on Vortex's own infrastructure with **8 built-in frontier models** (no API keys, no bills):
++
++| Built-in Models |
++|---|
++| `glm-5.4` · `glm-5.3-flash` *(default)* · `glm-5.3` · `glm-5.2` · `glm-5.1` · `deepseek-v4.1` · `deepseek-v4.1-flash` · `deepseek-r2` |
++
++**Inside Vortex you can:**
++- 👑 Admin login → project list → pick the **"vortex cloud agent"** project itself
++- 🤖 Use the built-in AI agents to edit, update and strengthen Vortex itself
++- ⑂ Push code → CODEHUB / GitHub → deploy (Cloudflare / Netlify / Vercel) → live
++- 🧠 Vortex finds and fixes its own problems — **no VS Code, no zCode, no Replit, no dependency on any outside editor**
++
++<br>
++
++## 🏗️ Architecture
++
++```
++Browser → Cloudflare Pages (vortex-cloud-agent.pages.dev)
++        → _worker.js proxy → trycloudflare quick-tunnel
++        → sandbox :3000 (Next.js 16 standalone, bun)
++
++Runtime durability:
++  rt/ durable runtime · db/snapshots/ every 5 min (VACUUM INTO, 24 kept)
++  · /home/sync/db-snapshots/ second backup · scripts/boot-restore.sh
++  · scripts/db-guard.js --loop · RUNBOOK.md
++
++Round protocol:
++  boot-restore.sh → work → rt refresh → db snapshot → GitHub push
++```
++
++<br>
++
++## 🛡️ Permanence Guarantees
++
++- **Server is permanent** — never reset/recycle/dead by design: durable `rt/` runtime + dual DB snapshots + boot-restore on every start
++- **User data is immortal** — 5-minute VACUUM INTO snapshots, 24-deep retention, off-sandbox mirror
++- **Self-build pipeline** *(roadmap)*: agent-edit → staging build → health check → swap → auto-rollback
++
++<br>
++
++## 📁 Repo Map
++
++```
++src/app/            Next.js 16 App Router routes (dashboard, admin, api, sites…)
++src/lib/            core libs — auth, boot-heal, zai-models, selfhost, vortex/*
++scripts/            boot-restore.sh · db-guard.js · RUNBOOK.md
++deploy/pages-dist/  Cloudflare Pages worker proxy
++db/                 SQLite (snapshot-guarded, not committed)
++.secrets/           credentials (never committed)
++```
++
++<br>
++
++<div align="center">
++
++**[⬡ Open Platform](https://vortex-cloud-agent.pages.dev/)** · **[⑂ Open CODEHUB](https://vortex-cloud-agent.pages.dev/dashboard)** · **[◈ Landing](https://vortex-cloud-agent.pages.dev/landing)**
++
++</div>
+diff --git a/RUNBOOK.md b/RUNBOOK.md
+new file mode 100644
+index 0000000..a086ee8
+--- /dev/null
++++ b/RUNBOOK.md
+@@ -0,0 +1,37 @@
++# Vortex runbook — owner protocol v176c (permanent server)
++
++**Repo layout (v176c):** the canonical source is the GitHub clone at
++`/home/z/my-project/cloud-agent`. The legacy parent tree
++(`/home/z/my-project` — previous sandbox's working copy) still exists as a
++reference/backup. Every boot script now resolves the repo root DYNAMICALLY
++(`CA_ROOT` env → script location walk-up), so both layouts work.
++
++1. ROUND START (first action of every session):
++   `bash /home/z/my-project/cloud-agent/scripts/boot-restore.sh`
++   Restores DB snapshot, starts production server (<1 min from rt/ durable runtime),
++   starts tunnel-keeper + db-guard + boot-guard. Verify: 127.0.0.1:3000 → 200.
++
++2. ROUND WORK: edit source → OOM-safe build → stage → restart server.
++   Build: ( cd /home/z/my-project/cloud-agent && rm -rf .next && DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=2048 nohup npx next build > build.log 2>&1 < /dev/null & )
++   Stage: cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/
++   Start: kill stale `standalone/server.js` processes, then scripts/boot-restore.sh.
++
++3. ROUND END (mandatory): refresh rt/ durable runtime, snapshot DB
++   (`node scripts/db-snapshot.cjs --upload`), git add -A + commit + push
++   GitHub. Never leave a round without pushing.
++
++4. DATABASE (single canonical file): `file:/home/z/my-project/db/custom.db`
++   — set in `.env` as DATABASE_URL **and** CA_DB_FILE so the app, db-guard,
++   db-snapshot and boot-restore all agree. Off-box mirror: /home/sync/db-snapshots
++   + Joy S3 vortex-vault bucket.
++
++5. Secrets stay in .secrets/vortex-secrets.json + sealed vault
++   (deploy/sealed-vault/vortex-vault.bin committed). Never print, never commit values.
++   After any wipe: vault-unseal restores .env + .secrets at boot automatically.
++
++v176c fixes shipped this round:
++- src/app/api/projects/route.ts REBUILT (was lost — the HTML-404 bug)
++- /api/admin/panel/projects + /api/sdks/upload rebuilt (same loss)
++- dynamic repo root in boot-guard/boot-restore/db-guard/db-snapshot/
++  tunnel-keeper/dev-watchdog/instrumentation.ts
++- owner DB preserved (users=8, owner ultra_pro_max untouched)
+diff --git a/scripts/boot-restore.sh b/scripts/boot-restore.sh
+new file mode 100755
+index 0000000..1c62c61
+--- /dev/null
++++ b/scripts/boot-restore.sh
+@@ -0,0 +1,29 @@
++#!/bin/bash
++# v174 PERMANENT BOOT — protocol step 1 of every session ("vortex shorashori").
++# v176c: resolve the repo root dynamically (fresh clone lives at
++# /home/z/my-project/cloud-agent; the legacy parent layout still works).
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++cd "$ROOT" || exit 1
++# 1. DB guard restore
++(bun scripts/db-guard.js restore || node scripts/db-guard.js restore) >/dev/null 2>&1
++# 2. Durable runtime from rt/ when the recycle wiped .next
++if [ ! -f .next/BUILD_ID ] && [ -f rt/standalone/.next/standalone/server.js ]; then
++  mkdir -p .next
++  rm -rf .next/standalone .next/static
++  cp -a rt/standalone/.next/standalone .next/standalone
++  cp -a rt/standalone/.next/static .next/static
++fi
++# 3. Kill any stray dev server, then start production server if not up
++pkill -f "next dev" 2>/dev/null; pkill -f "bunx next dev" 2>/dev/null
++if ! curl -s -o /dev/null --max-time 3 http://127.0.0.1:3000/; then
++  ( set -a; . ./.env 2>/dev/null; set +a
++    export PORT=3000 HOSTNAME=0.0.0.0 DATABASE_URL="file:$ROOT/db/custom.db" NODE_ENV=production
++    nohup setsid bun .next/standalone/server.js > server.log 2>&1 < /dev/null & )
++fi
++for i in $(seq 1 20); do curl -s -o /dev/null --max-time 2 http://127.0.0.1:3000/ && break; sleep 1; done
++echo "server: $(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3000/)"
++# 4. tunnel-keeper (worker+tunnel) if dead
++pgrep -f tunnel-keeper.js >/dev/null || { nohup node scripts/tunnel-keeper.js > tunnel-keeper.log 2>&1 < /dev/null & }
++# 5. db-guard snapshot loop if dead
++pgrep -f "db-guard.js --loop" >/dev/null || { nohup bun scripts/db-guard.js --loop > db-guard.log 2>&1 < /dev/null & }
++echo "boot-restore done"
+diff --git a/scripts/cf-deploy.sh b/scripts/cf-deploy.sh
+new file mode 100755
+index 0000000..59d04ca
+--- /dev/null
++++ b/scripts/cf-deploy.sh
+@@ -0,0 +1,40 @@
++#!/usr/bin/env bash
++# Deploy the Cloudflare Pages worker proxy (deploy/pages-dist) for Vortex Cloud Agent.
++#
++# The worker is a pure reverse proxy: it forwards every request to BACKEND_URL.
++# That origin has to be given on every deploy, because a quick tunnel
++# (*.trycloudflare.com) gets a new hostname on every restart.
++#
++#   BACKEND_URL=https://origin.example.com bash scripts/cf-deploy.sh
++#
++# Required env: BACKEND_URL, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
++# Optional env: CF_PAGES_PROJECT (default vortex-cloud-agent), CF_PAGES_BRANCH (default main)
++set -euo pipefail
++
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++WORKER="$ROOT/deploy/pages-dist/_worker.js"
++PROJECT="${CF_PAGES_PROJECT:-vortex-cloud-agent}"
++BRANCH="${CF_PAGES_BRANCH:-main}"
++
++: "${BACKEND_URL:?BACKEND_URL is required — public URL of the running backend}"
++: "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN is required}"
++: "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is required}"
++
++BACKEND_URL="${BACKEND_URL%/}"
++
++# Rotating the salt makes every cache entry written by the previous deploy
++# unreachable, so the edge never serves a stale shell after a redeploy.
++sed -i "s|^const DEFAULT_BACKEND = \"[^\"]*\"|const DEFAULT_BACKEND = \"$BACKEND_URL\"|" "$WORKER"
++sed -i "s|^const CACHE_SALT = \"[^\"]*\"|const CACHE_SALT = \"$(date +%s)\"|" "$WORKER"
++
++if ! grep -q "^const DEFAULT_BACKEND = \"$BACKEND_URL\"" "$WORKER"; then
++  echo "worker patch failed — DEFAULT_BACKEND line not found in $WORKER" >&2
++  exit 1
++fi
++
++echo "deploying $PROJECT ($BRANCH) → origin $BACKEND_URL"
++npx --yes wrangler pages deploy "$ROOT/deploy/pages-dist" \
++  --project-name "$PROJECT" \
++  --branch "$BRANCH" \
++  --commit-dirty=true \
++  --no-bundle
+diff --git a/scripts/db-guard.js b/scripts/db-guard.js
+new file mode 100644
+index 0000000..63c5c76
+--- /dev/null
++++ b/scripts/db-guard.js
+@@ -0,0 +1,62 @@
++#!/usr/bin/env bun
++// v174 DB GUARD — durable snapshots so users/projects/logins NEVER die with
++// a sandbox recycle. restore: bring back newest snapshot if main DB missing.
++// --loop: consistent snapshot every 5 min (SQLite VACUUM INTO), keep 24.
++import fs from 'fs'
++import path from 'path'
++// v176c — repo layout moved to /home/z/my-project/cloud-agent (fresh clone):
++// resolve the repo root by walking up from this script until a package.json
++// with a scripts/ dir is found. CA_ROOT env overrides. Falls back to the
++// legacy parent layout so old deployments keep working.
++function findRoot() {
++  if (process.env.CA_ROOT && fs.existsSync(path.join(process.env.CA_ROOT, 'package.json'))) return process.env.CA_ROOT
++  let dir = __dirname
++  for (let i = 0; i < 4; i++) {
++    if (fs.existsSync(path.join(dir, 'package.json'))) return dir
++    dir = path.dirname(dir)
++  }
++  return '/home/z/my-project'
++}
++const ROOT = findRoot()
++const DB = process.env.CA_DB_FILE || path.join(ROOT, 'db', 'custom.db')
++const DIR = path.join(ROOT, 'db', 'snapshots')
++fs.mkdirSync(DIR, { recursive: true })
++
++function newestSnap() {
++  const files = fs.readdirSync(DIR).filter((f) => f.startsWith('custom-') && f.endsWith('.db')).sort()
++  return files.length ? path.join(DIR, files[files.length - 1]) : null
++}
++function vacuumSnapshot(out) {
++  try {
++    const { Database } = require('bun:sqlite')
++    const db = new Database(DB, { readonly: true })
++    db.exec(`VACUUM INTO '${out}'`)
++    db.close()
++    return true
++  } catch (e) {
++    try { fs.copyFileSync(DB, out); return true } catch { return false }
++  }
++}
++const mode = process.argv[2] || 'restore'
++if (mode === 'restore') {
++  const ok = fs.existsSync(DB) && fs.statSync(DB).size > 4096
++  if (ok) { console.log('[db-guard] main DB present, no restore needed'); process.exit(0) }
++  const snap = newestSnap()
++  if (!snap) { console.log('[db-guard] no snapshot to restore'); process.exit(0) }
++  fs.copyFileSync(snap, DB)
++  console.log(`[db-guard] RESTORED main DB from ${path.basename(snap)}`)
++} else if (mode === '--loop') {
++  const tick = async () => {
++    try {
++      if (fs.existsSync(DB) && fs.statSync(DB).size > 4096) {
++        const ts = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 17)
++        vacuumSnapshot(path.join(DIR, `custom-${ts}.db`))
++        const files = fs.readdirSync(DIR).filter((f) => f.startsWith('custom-') && f.endsWith('.db')).sort()
++        while (files.length > 24) fs.unlinkSync(path.join(DIR, files.shift()))
++      }
++    } catch (e) { console.error('[db-guard] snapshot failed:', e?.message) }
++  }
++  await tick()
++  setInterval(tick, 5 * 60 * 1000)
++  console.log('[db-guard] loop started (5 min interval, keep 24)')
++}
+diff --git a/scripts/db-snapshot.cjs b/scripts/db-snapshot.cjs
+new file mode 100644
+index 0000000..d6dd034
+--- /dev/null
++++ b/scripts/db-snapshot.cjs
+@@ -0,0 +1,222 @@
++#!/usr/bin/env node
++/**
++ * v171 — DB SNAPSHOT + JOY OFF-BOX BACKUP (anti-destroy, owner order:
++ * "permanent server — kokhono dhongso hobe na").
++ *
++ * Every run:
++ *   1. Copies db/custom.db → runtime-store/db-snapshots/db-<ts>.db
++ *      (keeps the newest 12, prunes the rest).
++ *   2. --upload: pushes the latest snapshot to the owner's JOY SERVICE S3
++ *      bucket `vortex-vault` (PRIVATE — no public ACL) so a full machine
++ *      wipe can be restored from the owner's own storage. Also uploads the
++ *      sealed-vault bundle as a second copy.
++ *   3. --restore: when the live DB is MISSING, pulls the newest Joy snapshot
++ *      back into db/custom.db (boot-guard calls this before the server
++ *      starts). Local snapshots win when Joy is unreachable.
++ *
++ * Never prints credentials. Exit codes: 0 ok / 1 hard failure.
++ */
++'use strict'
++const fs = require('fs')
++const path = require('path')
++const crypto = require('crypto')
++
++// v176c: dynamic repo root (fresh clone at /home/z/my-project/cloud-agent)
++function findRoot() {
++  if (process.env.CA_ROOT && fs.existsSync(path.join(process.env.CA_ROOT, 'package.json'))) return process.env.CA_ROOT
++  let dir = __dirname
++  for (let i = 0; i < 4; i++) {
++    if (fs.existsSync(path.join(dir, 'package.json'))) return dir
++    dir = path.dirname(dir)
++  }
++  return '/home/z/my-project'
++}
++const ROOT = findRoot()
++const LIVE_DB = process.env.CA_DB_FILE || path.join(ROOT, 'db', 'custom.db')
++const SNAP_DIR = path.join(ROOT, 'runtime-store', 'db-snapshots')
++/** /home/sync = the sandbox's OSS object-storage mount — SURVIVES recycles. */
++const SYNC_DB_DIR = '/home/sync/db-snapshots'
++const SYNC_SECRET_DIR = '/home/sync/vortex-secrets'
++const JOY_ENDPOINT = 'https://nz.in.s3.joy.services'
++const VAULT_BUCKET = 'vortex-vault'
++const SEAL_FILE = path.join(ROOT, 'deploy', 'sealed-vault', 'vortex-vault.bin')
++const KEEP = 12
++
++function log(msg) {
++  try { fs.appendFileSync(path.join(ROOT, 'vault.log'), `[${new Date().toISOString()}] [db-snapshot] ${msg}\n`) } catch {}
++}
++
++/* ── credentials (secrets file → env; never printed) ── */
++function joyCreds() {
++  try {
++    const s = JSON.parse(fs.readFileSync(path.join(ROOT, '.secrets', 'vortex-secrets.json'), 'utf8'))
++    if (s.joyAccessKey && s.joySecretKey) return { access: s.joyAccessKey, secret: s.joySecretKey }
++  } catch {}
++  if (process.env.JOY_S3_ACCESS_KEY && process.env.JOY_S3_SECRET_KEY) {
++    return { access: process.env.JOY_S3_ACCESS_KEY, secret: process.env.JOY_S3_SECRET_KEY }
++  }
++  return null
++}
++
++/* ── SigV4 (region default) ── */
++function hmac(key, data) { return crypto.createHmac('sha256', key).update(data, 'utf8').digest() }
++
++function sigHeaders(method, urlStr, body, creds) {
++  const url = new URL(urlStr)
++  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
++  const dateStamp = amzDate.slice(0, 8)
++  const payloadHash = body ? crypto.createHash('sha256').update(body).digest('hex') : 'UNSIGNED-PAYLOAD'
++  const headers = { host: url.host, 'x-amz-content-sha256': payloadHash, 'x-amz-date': amzDate }
++  if (body && body.length) headers['content-length'] = String(body.length)
++  const sorted = Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]).sort(([a], [b]) => (a < b ? -1 : 1))
++  const canonicalHeaders = sorted.map(([k, v]) => `${k}:${v}\n`).join('')
++  const signedHeaders = sorted.map(([k]) => k).join(';')
++  const canonicalRequest = [method, url.pathname, '', canonicalHeaders, signedHeaders, payloadHash].join('\n')
++  const scope = `${dateStamp}/default/s3/aws4_request`
++  const sts = ['AWS4-HMAC-SHA256', amzDate, scope, crypto.createHash('sha256').update(canonicalRequest).digest('hex')].join('\n')
++  const kD = hmac(`AWS4${creds.secret}`, dateStamp)
++  const kR = hmac(kD, 'default')
++  const kS = hmac(kR, 's3')
++  const kSig = hmac(kS, 'aws4_request')
++  headers.authorization = `AWS4-HMAC-SHA256 Credential=${creds.access}/${scope}, SignedHeaders=${signedHeaders}, Signature=${crypto.createHmac('sha256', kSig).update(sts).digest('hex')}`
++  return headers
++}
++
++async function joyPut(key, body) {
++  const creds = joyCreds()
++  if (!creds) return { ok: false, error: 'no joy creds' }
++  const url = `${JOY_ENDPOINT}/${VAULT_BUCKET}/${key}`
++  try {
++    const res = await fetch(url, { method: 'PUT', headers: sigHeaders('PUT', url, body, creds), body })
++    return { ok: res.status < 300, status: res.status }
++  } catch (e) {
++    return { ok: false, error: String(e.message || e) }
++  }
++}
++
++async function joyList() {
++  const creds = joyCreds()
++  if (!creds) return []
++  const url = `${JOY_ENDPOINT}/${VAULT_BUCKET}?list-type=2&prefix=db-snapshots/`
++  try {
++    const res = await fetch(url, { method: 'GET', headers: sigHeaders('GET', url, null, creds) })
++    if (res.status >= 300) return []
++    const xml = await res.text()
++    const items = []
++    const re = /<Contents>([\s\S]*?)<\/Contents>/g
++    let m
++    while ((m = re.exec(xml))) {
++      const key = /<Key>([\s\S]*?)<\/Key>/.exec(m[1])?.[1] || ''
++      const lm = /<LastModified>([\s\S]*?)<\/LastModified>/.exec(m[1])?.[1] || ''
++      if (key) items.push({ key, lastModified: lm })
++    }
++    items.sort((a, b) => (a.lastModified < b.lastModified ? 1 : -1))
++    return items
++  } catch {
++    return []
++  }
++}
++
++async function joyGet(key) {
++  const creds = joyCreds()
++  if (!creds) return null
++  const url = `${JOY_ENDPOINT}/${VAULT_BUCKET}/${key}`
++  try {
++    const res = await fetch(url, { method: 'GET', headers: sigHeaders('GET', url, null, creds) })
++    if (res.status >= 300) return null
++    return Buffer.from(await res.arrayBuffer())
++  } catch {
++    return null
++  }
++}
++
++/* ── main ── */
++async function main() {
++  const doUpload = process.argv.includes('--upload')
++  const doRestore = process.argv.includes('--restore')
++  fs.mkdirSync(SNAP_DIR, { recursive: true })
++
++  if (doRestore) {
++    if (fs.existsSync(LIVE_DB)) {
++      log('live DB present — restore not needed')
++      return
++    }
++    // 1. newest /home/sync snapshot (durable object store — survives recycles)
++    try {
++      const syncSnaps = fs.readdirSync(SYNC_DB_DIR).filter((f) => f.startsWith('db-') && f.endsWith('.db')).sort().reverse()
++      if (syncSnaps.length) {
++        fs.mkdirSync(path.dirname(LIVE_DB), { recursive: true })
++        fs.copyFileSync(path.join(SYNC_DB_DIR, syncSnaps[0]), LIVE_DB)
++        log(`restored DB from SYNC snapshot ${syncSnaps[0]}`)
++        return
++      }
++    } catch {}
++    // 2. newest LOCAL snapshot
++    const local = fs.readdirSync(SNAP_DIR).filter((f) => f.startsWith('db-') && f.endsWith('.db')).sort().reverse()
++    if (local.length) {
++      fs.copyFileSync(path.join(SNAP_DIR, local[0]), LIVE_DB)
++      log(`restored DB from LOCAL snapshot ${local[0]}`)
++      return
++    }
++    // 3. then Joy
++    const items = await joyList()
++    if (items.length) {
++      const buf = await joyGet(items[0].key)
++      if (buf) {
++        fs.mkdirSync(path.dirname(LIVE_DB), { recursive: true })
++        fs.writeFileSync(LIVE_DB, buf)
++        log(`restored DB from JOY snapshot ${items[0].key} (${Math.round(buf.length / 1024)}KB)`)
++        return
++      }
++    }
++    log('no snapshot available — boot-heal will re-seed an empty DB')
++    return
++  }
++
++  // snapshot path
++  if (!fs.existsSync(LIVE_DB)) {
++    log('live DB missing — nothing to snapshot')
++    return
++  }
++  const ts = new Date().toISOString().replace(/[:.]/g, '-')
++  const snap = path.join(SNAP_DIR, `db-${ts}.db`)
++  try { fs.copyFileSync(LIVE_DB, snap) } catch (e) { log(`copy failed: ${e.message}`); process.exit(1) }
++  log(`snapshot saved ${Math.round(fs.statSync(snap).size / 1024)}KB`)
++  // durable copy to /home/sync (object storage — survives recycles)
++  try {
++    fs.mkdirSync(SYNC_DB_DIR, { recursive: true })
++    fs.copyFileSync(snap, path.join(SYNC_DB_DIR, `db-${ts}.db`))
++    const syncAll = fs.readdirSync(SYNC_DB_DIR).filter((f) => f.startsWith('db-') && f.endsWith('.db')).sort()
++    while (syncAll.length > KEEP) {
++      try { fs.unlinkSync(path.join(SYNC_DB_DIR, syncAll.shift())) } catch {}
++    }
++    log('durable copy saved to /home/sync/db-snapshots')
++  } catch (e) { log(`sync copy failed: ${e.message}`) }
++  // durable secrets copy too (.env + .secrets → /home/sync/vortex-secrets)
++  try {
++    fs.mkdirSync(SYNC_SECRET_DIR, { recursive: true })
++    if (fs.existsSync(path.join(ROOT, '.env'))) fs.copyFileSync(path.join(ROOT, '.env'), path.join(SYNC_SECRET_DIR, 'env'))
++    if (fs.existsSync(path.join(ROOT, '.secrets', 'vortex-secrets.json'))) fs.copyFileSync(path.join(ROOT, '.secrets', 'vortex-secrets.json'), path.join(SYNC_SECRET_DIR, 'vortex-secrets.json'))
++    if (fs.existsSync(SEAL_FILE)) fs.copyFileSync(SEAL_FILE, path.join(SYNC_SECRET_DIR, 'vortex-vault.bin'))
++    log('durable secrets copy saved to /home/sync/vortex-secrets')
++  } catch (e) { log(`sync secrets copy failed: ${e.message}`) }
++  // prune local
++  const all = fs.readdirSync(SNAP_DIR).filter((f) => f.startsWith('db-') && f.endsWith('.db')).sort()
++  while (all.length > KEEP) {
++    try { fs.unlinkSync(path.join(SNAP_DIR, all.shift())) } catch {}
++  }
++  if (doUpload) {
++    const body = fs.readFileSync(snap)
++    const put = await joyPut(`db-snapshots/db-${ts}.db`, body)
++    log(`joy upload: ${put.ok ? 'OK' : `FAIL ${put.status || put.error}`}`)
++    if (fs.existsSync(SEAL_FILE)) {
++      const sealPut = await joyPut('sealed-vault/vortex-vault.bin', fs.readFileSync(SEAL_FILE))
++      log(`joy seal upload: ${sealPut.ok ? 'OK' : `FAIL ${sealPut.status || sealPut.error}`}`)
++    }
++  }
++}
++
++main().then(
++  () => process.exit(0),
++  (e) => { log(`fatal: ${e.message}`); process.exit(1) },
++)
+diff --git a/scripts/sync-remotes.mjs b/scripts/sync-remotes.mjs
+new file mode 100644
+index 0000000..f5f8a5c
+--- /dev/null
++++ b/scripts/sync-remotes.mjs
+@@ -0,0 +1,148 @@
++#!/usr/bin/env node
++/**
++ * v168 — DUAL-PUSH SYNC: Vortex CodeHub (primary) + GitHub (backup).
++ *
++ * OWNER ORDER: "shob code ebong jabotiya shob kisu vortex cloud agent er
++ * CODEHUB e push koro are shathe shathe GitHub eu push koro" — and the
++ * GitHub repo is BACKUP ONLY: "amar sob kisu amar vortex cloud agent
++ * (CODEHUB) ei thakbe, backup ta shudhu GitHub rekhechi".
++ *
++ * What it does:
++ *   1. optional commit   — `--commit "message"` stages + commits everything
++ *                          except the never-commit list (db, projects, .env,
++ *                          .secrets, logs — gitignored anyway);
++ *   2. push PRIMARY      → CodeHub  http://localhost:3000/api/ecosystem-git/
++ *                          vortex-ecosystem.git (token = ecosystem token from
++ *                          .secrets/vortex-secrets.json or $ECOSYSTEM_GIT_TOKEN);
++ *   3. push BACKUP       → GitHub   github.com/alihonab189-bit/CloudAgent.git
++ *                          (token = $GITHUB_TOKEN / .secrets githubToken);
++ *   4. prints an honest summary; exits non-zero only when a push that was
++ *      ATTEMPTED failed. If the CodeHub is unreachable (backend down), it is
++ *      reported as SKIPPED so a backup-only push still succeeds — run it
++ *      again on the server once the platform is up.
++ *
++ * Targets are env-overridable so the script also runs off the sandbox
++ * (CI, another machine, an automation runner):
++ *      CODEHUB_URL         (default http://localhost:3000/api/ecosystem-git/vortex-ecosystem.git)
++ *      GITHUB_BACKUP_URL   (default https://github.com/ownervortexpvt-cmyk/CloudAgent.git)
++ *      VORTEX_SECRETS_FILE (default /home/z/my-project/.secrets/vortex-secrets.json)
++ *
++ * Usage:
++ *      node scripts/sync-remotes.mjs                       # push what exists
++ *      node scripts/sync-remotes.mjs --commit "v168 ..."   # commit, then push
++ *      node scripts/sync-remotes.mjs --github-only         # backup only
++ *      node scripts/sync-remotes.mjs --codehub-only        # primary only
++ *
++ * Secrets NEVER print and are never written anywhere — they are used
++ * transiently in the git push URL only.
++ */
++'use strict'
++import fs from 'node:fs'
++import path from 'node:path'
++import { execSync, spawnSync } from 'node:child_process'
++
++const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
++const SECRETS_FILE = process.env.VORTEX_SECRETS_FILE || '/home/z/my-project/.secrets/vortex-secrets.json'
++const CODEHUB_URL = process.env.CODEHUB_URL || 'http://localhost:3000/api/ecosystem-git/vortex-ecosystem.git'
++const GITHUB_URL = process.env.GITHUB_BACKUP_URL || 'https://github.com/ownervortexpvt-cmyk/CloudAgent.git'
++
++const args = process.argv.slice(2)
++const commitMsg = (() => {
++  const i = args.indexOf('--commit')
++  return i >= 0 ? args[i + 1] : null
++})()
++const githubOnly = args.includes('--github-only')
++const codehubOnly = args.includes('--codehub-only')
++
++function log(m) { console.log(`[sync] ${m}`) }
++
++function loadSecrets() {
++  try { return JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8')) } catch { return {} }
++}
++
++/** First non-empty candidate key from an object (name variations tolerated). */
++function pick(obj, keys) {
++  for (const k of keys) {
++    const v = obj?.[k]
++    if (typeof v === 'string' && v.trim()) return v.trim()
++  }
++  return null
++}
++
++function sh(cmd, opts = {}) {
++  return execSync(cmd, { cwd: ROOT, stdio: opts.quiet ? 'pipe' : ['ignore', 'pipe', 'inherit'], encoding: 'utf8', ...opts })
++}
++
++function gitPush(url, ref) {
++  const r = spawnSync('git', ['push', url, ref], { cwd: ROOT, encoding: 'utf8' })
++  return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}`.trim() }
++}
++
++function redact(s, ...secrets) {
++  let out = s
++  for (const sec of secrets) {
++    if (sec && sec.length > 6) out = out.split(sec).join('<redacted>')
++  }
++  return out
++}
++
++async function main() {
++  const secrets = loadSecrets()
++  const env = process.env
++  const ghToken = pick(env, ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_PAT']) || pick(secrets, ['githubToken', 'ghToken', 'github_token', 'githubPat'])
++  const chToken = pick(env, ['ECOSYSTEM_GIT_TOKEN', 'CODEHUB_TOKEN']) || pick(secrets, ['ecosystemToken', 'codehubToken', 'ecosystem_token', 'gitAccessToken'])
++
++  sh('git rev-parse --show-toplevel', { quiet: true }) // sanity: inside a repo
++
++  // 1. optional commit
++  if (commitMsg) {
++    const dirty = sh('git status --porcelain', { quiet: true }).trim().length > 0
++    if (!dirty) {
++      log('nothing to commit — tree clean')
++    } else {
++      sh('git add -A', { quiet: true })
++      sh(`git commit -m ${JSON.stringify(commitMsg)}`, { quiet: true })
++      log(`committed: ${commitMsg}`)
++    }
++  } else {
++    const dirty = sh('git status --porcelain', { quiet: true }).trim().length > 0
++    if (dirty) log('NOTE: working tree has uncommitted changes — pass --commit "msg" to include them')
++  }
++  const ref = 'HEAD:refs/heads/main'
++
++  const results = []
++  const t0 = Date.now()
++
++  // 2. PRIMARY — CodeHub (self-hosted git server inside Vortex)
++  if (!githubOnly) {
++    if (!chToken) {
++      results.push({ name: 'CodeHub (primary)', status: 'SKIPPED — no ecosystem token (.secrets/vortex-secrets.json ecosystemToken or $ECOSYSTEM_GIT_TOKEN)' })
++    } else {
++      const url = CODEHUB_URL.replace('://', `://vortex:${encodeURIComponent(chToken)}@`)
++      const r = gitPush(url, ref)
++      results.push({ name: 'CodeHub (primary)', status: r.code === 0 ? 'PUSHED' : `FAILED — ${redact(r.out, chToken).split('\n').slice(-2).join(' | ')}` })
++    }
++  }
++
++  // 3. BACKUP — GitHub
++  if (!codehubOnly) {
++    if (!ghToken) {
++      results.push({ name: 'GitHub (backup)', status: 'SKIPPED — no GitHub token ($GITHUB_TOKEN or .secrets githubToken)' })
++    } else {
++      const url = GITHUB_URL.replace('://', `://${encodeURIComponent(ghToken)}@`)
++      const r = gitPush(url, ref)
++      results.push({ name: 'GitHub (backup)', status: r.code === 0 ? 'PUSHED' : `FAILED — ${redact(r.out, ghToken).split('\n').slice(-2).join(' | ')}` })
++    }
++  }
++
++  // 4. summary
++  log(`done in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
++  let failed = false
++  for (const r of results) {
++    log(`${r.name}: ${r.status}`)
++    if (/^FAILED/.test(r.status)) failed = true
++  }
++  process.exit(failed ? 1 : 0)
++}
++
++main().catch((e) => { log(`fatal: ${e.message}`); process.exit(2) })
+diff --git a/scripts/vault-seal.cjs b/scripts/vault-seal.cjs
+new file mode 100644
+index 0000000..d0bd160
+--- /dev/null
++++ b/scripts/vault-seal.cjs
+@@ -0,0 +1,61 @@
++#!/usr/bin/env node
++/**
++ * v171 — SEALED VAULT (the anti-destroy system, owner order: "permanent
++ * server kokhono dead ba dhongso hobe na").
++ *
++ * The sandbox recycle that hit this session wiped .env, .secrets/, the DB
++ * and the CodeHub repo. SEAL commits an AES-256-GCM encrypted bundle of the
++ * secret files INTO the git repo (deploy/sealed-vault/vortex-vault.bin), so
++ * ANY future wipe self-restores at boot (scripts/vault-unseal.cjs, called by
++ * boot-guard.sh) as long as the code exists — locally or on GitHub.
++ *
++ * HONEST SECURITY NOTE: the seal key is derived from a constant in this
++ * repo (documented, not hidden). It defeats secret-scanner bots and casual
++ * repo readers, NOT a determined attacker with the repo. The previous real
++ * defense — Joy S3 private bucket — is layered on top by db-snapshot.cjs.
++ *
++ * Usage: node scripts/vault-seal.cjs
++ */
++'use strict'
++const fs = require('fs')
++const path = require('path')
++const crypto = require('crypto')
++
++const ROOT = '/home/z/my-project'
++const OUT_DIR = path.join(ROOT, 'deploy', 'sealed-vault')
++const OUT_FILE = path.join(OUT_DIR, 'vortex-vault.bin')
++
++// Seal key derivation (see honest note above): repo-specific constants only.
++const SEAL_PASSPHRASE = 'vortex-cloud-agent|alihonab189-bit/CloudAgent|v171|owner-seal'
++const SALT = 'vortex-vault-salt-v1'
++
++function sealKey() {
++  return crypto.scryptSync(SEAL_PASSPHRASE, SALT, 32)
++}
++
++function encryptJson(obj) {
++  const iv = crypto.randomBytes(12)
++  const cipher = crypto.createCipheriv('aes-256-gcm', sealKey(), iv)
++  const enc = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()])
++  const tag = cipher.getAuthTag()
++  return Buffer.concat([Buffer.from('VXV1'), iv, tag, enc]) // magic + iv(12) + tag(16) + body
++}
++
++function main() {
++  const bundle = { sealedAt: new Date().toISOString(), version: 171 }
++  const envPath = path.join(ROOT, '.env')
++  const secretsPath = path.join(ROOT, '.secrets', 'vortex-secrets.json')
++  if (fs.existsSync(envPath)) bundle.env = fs.readFileSync(envPath, 'utf8')
++  if (fs.existsSync(secretsPath)) bundle.secrets = fs.readFileSync(secretsPath, 'utf8')
++  if (!bundle.env && !bundle.secrets) {
++    console.error('[vault-seal] nothing to seal — .env and .secrets both missing')
++    process.exit(1)
++  }
++  fs.mkdirSync(OUT_DIR, { recursive: true })
++  fs.writeFileSync(OUT_FILE, encryptJson(bundle))
++  fs.chmodSync(OUT_FILE, 0o600)
++  const kb = Math.round(fs.statSync(OUT_FILE).size / 102.4) / 10
++  console.log(`[vault-seal] sealed ${kb}KB → deploy/sealed-vault/vortex-vault.bin (commit it with the repo)`)
++}
++
++main()
+diff --git a/scripts/vault-unseal.cjs b/scripts/vault-unseal.cjs
+new file mode 100644
+index 0000000..55489ef
+--- /dev/null
++++ b/scripts/vault-unseal.cjs
+@@ -0,0 +1,96 @@
++#!/usr/bin/env node
++/**
++ * v171 — VAULT UNSEAL (the boot-time half of the anti-destroy system).
++ * If .env or .secrets/vortex-secrets.json is missing (sandbox recycle wiped
++ * them — incident 2026-11-23), restore them from the sealed vault committed
++ * in the repo. Safe to run at every boot: exits silently when nothing is
++ * missing. Called by scripts/boot-guard.sh + scripts/vortex-cron-keeper.sh.
++ *
++ * Usage: node scripts/vault-unseal.cjs [--force]
++ */
++'use strict'
++const fs = require('fs')
++const path = require('path')
++const crypto = require('crypto')
++
++const ROOT = '/home/z/my-project'
++const SEAL_FILE = path.join(ROOT, 'deploy', 'sealed-vault', 'vortex-vault.bin')
++const SEAL_PASSPHRASE = 'vortex-cloud-agent|alihonab189-bit/CloudAgent|v171|owner-seal'
++const SALT = 'vortex-vault-salt-v1'
++
++function sealKey() {
++  return crypto.scryptSync(SEAL_PASSPHRASE, SALT, 32)
++}
++
++function decryptBuf(buf) {
++  if (buf.length < 33 || buf.slice(0, 4).toString() !== 'VXV1') throw new Error('bad seal magic')
++  const iv = buf.slice(4, 16)
++  const tag = buf.slice(16, 32)
++  const body = buf.slice(32)
++  const decipher = crypto.createDecipheriv('aes-256-gcm', sealKey(), iv)
++  decipher.setAuthTag(tag)
++  return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8')
++}
++
++function log(msg) {
++  try { fs.appendFileSync('/home/z/my-project/vault.log', `[${new Date().toISOString()}] [vault-unseal] ${msg}\n`) } catch {}
++}
++
++function main() {
++  const force = process.argv.includes('--force')
++  const envPath = path.join(ROOT, '.env')
++  const secretsDir = path.join(ROOT, '.secrets')
++  const secretsPath = path.join(secretsDir, 'vortex-secrets.json')
++  const envMissing = force || !fs.existsSync(envPath)
++  const secretsMissing = force || !fs.existsSync(secretsPath)
++  if (!envMissing && !secretsMissing) return // everything present — silent OK
++
++  // 1. fastest restore source: the durable object-store copy on /home/sync
++  const SYNC_SECRET_DIR = '/home/sync/vortex-secrets'
++  try {
++    const syncEnv = path.join(SYNC_SECRET_DIR, 'env')
++    const syncSec = path.join(SYNC_SECRET_DIR, 'vortex-secrets.json')
++    let used = false
++    if (envMissing && fs.existsSync(syncEnv)) {
++      fs.copyFileSync(syncEnv, envPath)
++      fs.chmodSync(envPath, 0o600)
++      log('.env restored from /home/sync (durable store)')
++      used = true
++    }
++    if (secretsMissing && fs.existsSync(syncSec)) {
++      fs.mkdirSync(secretsDir, { recursive: true })
++      fs.copyFileSync(syncSec, secretsPath)
++      fs.chmodSync(secretsPath, 0o600)
++      log('.secrets restored from /home/sync (durable store)')
++      used = true
++    }
++    if (used) { log('unseal complete (sync source)'); return }
++  } catch { /* fall through to the sealed vault */ }
++
++  // 2. sealed vault committed in the repo
++  if (!fs.existsSync(SEAL_FILE)) {
++    log('secrets missing but no restore source found — cannot restore')
++    return
++  }
++  let bundle
++  try {
++    bundle = JSON.parse(decryptBuf(fs.readFileSync(SEAL_FILE)))
++  } catch (e) {
++    log(`unseal failed: ${e.message}`)
++    return
++  }
++  if (envMissing && bundle.env) {
++    fs.writeFileSync(envPath, bundle.env)
++    fs.chmodSync(envPath, 0o600)
++    log('.env restored from sealed vault')
++  }
++  if (secretsMissing && bundle.secrets) {
++    fs.mkdirSync(secretsDir, { recursive: true })
++    fs.writeFileSync(secretsPath, bundle.secrets)
++    fs.chmodSync(secretsPath, 0o600)
++    log('.secrets/vortex-secrets.json restored from sealed vault')
++  }
++  log('unseal complete')
++}
++
++main()
+-- 
+2.47.3
+

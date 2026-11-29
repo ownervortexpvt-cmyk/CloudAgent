@@ -5,6 +5,7 @@
 #    ./scripts/vortex.sh start | stop | restart | status | logs
 #    ./scripts/vortex.sh build | update | backup | restore <file> | doctor
 #    ./scripts/vortex.sh tunnel      # free public HTTPS URL, no card, no account
+#    ./scripts/vortex.sh publish     # commit + push to CodeHub and the GitHub backup
 #
 #  Everything Vortex needs lives in this directory: web, API, SQLite, CodeHub
 #  (own git), inbox/OTP, agent lanes, vault. No external service is required.
@@ -207,6 +208,44 @@ cmd_tunnel() {
   fi
 }
 
+cmd_publish() {
+  say "publish all code"
+  cd "$APP_DIR" || exit 1
+  load_env
+  git rev-parse --git-dir >/dev/null 2>&1 || { bad "not a git checkout"; return 1; }
+
+  if [ -n "$(git status --porcelain)" ]; then
+    git add -A
+    git -c user.name="${GIT_AUTHOR_NAME:-openhands}" -c user.email="${GIT_AUTHOR_EMAIL:-openhands@all-hands.dev}" \
+      commit -q -m "publish: snapshot $(date -u +%FT%TZ)" && ok "committed working tree"
+  else
+    ok "working tree already clean"
+  fi
+
+  local branch
+  branch=$(git rev-parse --abbrev-ref HEAD)
+  local eco="${ECOSYSTEM_GIT_TOKEN:-}"
+  if [ -n "$eco" ]; then
+    if GIT_TERMINAL_PROMPT=0 git push "http://vortex:${eco}@127.0.0.1:${PORT}/api/ecosystem-git/vortex-ecosystem.git" "$branch:refs/heads/$branch" >/dev/null 2>&1; then
+      ok "codehub  $branch $(git rev-parse --short HEAD)"
+    else
+      warn "codehub push failed (token stale? Admin → Code Hub → create token)"
+    fi
+  else
+    warn "no ECOSYSTEM_GIT_TOKEN in .env — code hub skipped"
+  fi
+
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    if GIT_TERMINAL_PROMPT=0 git push "https://x-access-token:${GITHUB_TOKEN}@github.com/ownervortexpvt-cmyk/CloudAgent.git" "$branch:refs/heads/$branch" >/dev/null 2>&1; then
+      ok "github backup  $branch"
+    else
+      warn "github backup push failed"
+    fi
+  else
+    warn "no GITHUB_TOKEN — backup skipped"
+  fi
+}
+
 cmd_urls() {
   say "urls"
   printf '  local   http://127.0.0.1:%s\n' "$PORT"
@@ -228,6 +267,7 @@ case "${1:-status}" in
   restore) cmd_restore "${2:-}" ;;
   doctor)  cmd_doctor ;;
   urls)    cmd_urls ;;
+  publish) cmd_publish ;;
   tunnel)  cmd_tunnel ;;
   *) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

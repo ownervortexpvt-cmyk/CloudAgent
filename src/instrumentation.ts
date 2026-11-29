@@ -15,6 +15,7 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
+    installCrashGuard()
     // v117.3 — DB AUTO-HEAL: sandbox recycles keep wiping the built-in AI
     // provider rows + QA admin (the real cause of the owner's recurring
     // "app banano kaj kore na" reports). Idempotent, fire-and-forget.
@@ -209,4 +210,57 @@ export async function register() {
       console.error('[tunnel] keeper spawn failed:', (e as any)?.message)
     }
   }
+}
+
+
+/**
+ * Anti-crash guard.
+ *
+ * A rejected promise used to be able to take the whole process down (Node 15+
+ * default) or leave the site hung with no log line. Here every rejection is
+ * logged and swallowed — only a truly fatal uncaught exception exits, and it
+ * exits non-zero so the supervisor restarts within two seconds instead of the
+ * server sitting there dead.
+ */
+function installCrashGuard() {
+  const g = globalThis as any
+  if (g.__vortexCrashGuard) return
+  g.__vortexCrashGuard = true
+
+  const stamp = () => new Date().toISOString()
+  const record: { at: string; kind: string; message: string }[] = (g.__vortexCrashLog ||= [])
+
+  process.on('unhandledRejection', (reason: any) => {
+    const message = String(reason?.stack || reason?.message || reason).slice(0, 800)
+    record.push({ at: stamp(), kind: 'rejection', message })
+    if (record.length > 50) record.shift()
+    console.error(`[crash-guard] unhandled rejection (kept alive): ${message}`)
+  })
+
+  process.on('uncaughtException', (err: any) => {
+    const message = String(err?.stack || err?.message || err).slice(0, 800)
+    record.push({ at: stamp(), kind: 'exception', message })
+    if (record.length > 50) record.shift()
+    console.error(`[crash-guard] uncaught exception — exiting for a clean restart: ${message}`)
+    setTimeout(() => process.exit(1), 250)
+  })
+
+  // Memory guard: a runaway build can push the heap to the limit and be
+  // OOM-killed with no warning. Warn early and free the biggest lever we have.
+  const limitMb = 1536
+  setInterval(() => {
+    const heapMb = Math.round(process.memoryUsage().heapUsed / 1024 / 1024)
+    if (heapMb > limitMb && typeof (globalThis as any).gc === 'function') {
+      console.error(`[crash-guard] heap ${heapMb} MB — forcing a collection`)
+      ;(globalThis as any).gc()
+    } else if (heapMb > limitMb * 1.3) {
+      console.error(`[crash-guard] heap ${heapMb} MB — above the guard line, watching`)
+    }
+  }, 60_000).unref?.()
+
+  console.log('[crash-guard] armed: rejections logged, fatal exceptions restart cleanly')
+}
+
+export function crashLog() {
+  return ((globalThis as any).__vortexCrashLog || []) as { at: string; kind: string; message: string }[]
 }
