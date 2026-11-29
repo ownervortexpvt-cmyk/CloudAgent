@@ -109,6 +109,11 @@ cmd_backup() {
     cp "$DB" "$file" && ok "file copy -> $file"
   fi
   gzip -f "$file" 2>/dev/null
+  # The database alone cannot bring a machine back: the keys live in .env.
+  if [ -f "$APP_DIR/.env" ]; then
+    gzip -c "$APP_DIR/.env" > "$BACKUP_DIR/vortex-$stamp.env.gz" && ok "secrets -> $BACKUP_DIR/vortex-$stamp.env.gz"
+    ls -1t "$BACKUP_DIR"/vortex-*.env.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+  fi
   ls -1t "$BACKUP_DIR"/vortex-*.db.gz 2>/dev/null | tail -n +8 | xargs -r rm -f
   ok "kept newest 7 in $BACKUP_DIR"
   printf '  off-site copies are uploaded to Joy by the app (Admin → Vault, auto)\n'
