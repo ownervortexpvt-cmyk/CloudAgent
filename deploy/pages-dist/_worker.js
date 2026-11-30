@@ -1,104 +1,119 @@
 /**
  * VORTEX CLOUD AGENT — Cloudflare Pages `_worker.js` (Advanced Mode)
  *
- * vortex-cloud-agent.pages.dev  →  live Vortex backend (session sandbox app)
+ * vortex-cloud-agent-dti.pages.dev  →  the running Vortex backend
  *
- * WHY: Vortex is a full-stack Next.js server (Prisma + SQLite + auth +
- * admin control room). Static Pages hosting alone returns 405 "Method
- * Not Allowed" for every POST (login / register / admin actions) because
- * there is no server behind it. This catch-all Worker forwards EVERY
- * request — all methods, headers, cookies and bodies — to the running
- * backend, so the public Pages URL behaves exactly like the app itself.
+ * The backend is a full-stack Next.js server (Prisma + SQLite + auth + admin),
+ * so this catch-all Worker forwards every request — all methods, headers,
+ * cookies and bodies — to it. The origin is the Altare tunnel, whose address
+ * can change when the sandbox restarts, so the address lives in KV (key "url")
+ * and the sandbox writes it on every boot. A short in-memory cache keeps the
+ * KV read off the hot path.
  *
- * This is a PAGES deployment (Pages Advanced Mode), NOT a Workers
- * project — the Worker code lives inside the Pages project.
+ * The tunnel sometimes drops a connection (502/504 with no body), so each
+ * origin is tried twice before moving to the next candidate.
  */
 
-const DEFAULT_BACKEND = "https://work-1-seryulvughfnfkrp.prod-runtime.all-hands.dev";
-const DEFAULT_SESSION = "web-ade5d89e-9b30-402f-9325-86c152ea835d";
+const KV_KEY = "url";
+const KV_TTL_MS = 30_000;
+const DEFAULT_BACKENDS = [
+  "https://t-jsrzhycp.go.altare.global",
+  "https://t-byrjpwwm.go.altare.global",
+];
+const RETRY_STATUS = new Set([502, 503, 504, 522, 523, 524]);
 
 // Hop-by-hop headers must never be forwarded.
 const HOP_HEADERS = new Set([
   "host", "connection", "keep-alive", "transfer-encoding", "upgrade",
   "proxy-authenticate", "proxy-authorization", "te", "trailer",
   "cf-connecting-ip", "cf-ipcountry", "cf-ray", "cf-visitor",
-  "cf-worker", "cdn-loop", "x-real-ip",
+  "cf-worker", "cdn-loop", "x-real-ip", "x-forwarded-host",
+  "x-forwarded-proto",
 ]);
+
+let cache = { origin: null, at: 0 };
+
+async function originFrom(env) {
+  if (cache.origin && Date.now() - cache.at < KV_TTL_MS) return cache.origin;
+  let origin = null;
+  try {
+    if (env && env.BACKEND && typeof env.BACKEND.get === "function") {
+      origin = await env.BACKEND.get(KV_KEY);
+    }
+  } catch {}
+  if (!origin || !/^https?:\/\//.test(origin)) origin = null;
+  cache = { origin, at: Date.now() };
+  return origin;
+}
+
+function candidates(primary) {
+  const list = primary ? [primary, ...DEFAULT_BACKENDS] : [...DEFAULT_BACKENDS];
+  return [...new Set(list)];
+}
+
+async function forward(request, origin) {
+  const url = new URL(request.url);
+  const target = origin.replace(/\/$/, "") + url.pathname + url.search;
+
+  const headers = new Headers();
+  for (const [k, v] of request.headers) {
+    if (!HOP_HEADERS.has(k.toLowerCase())) headers.set(k, v);
+  }
+  headers.set("x-forwarded-host", url.host);
+  headers.set("x-forwarded-proto", "https");
+
+  const init = { method: request.method, headers, redirect: "manual" };
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    init.body = await request.arrayBuffer();
+  }
+  return fetch(target, init);
+}
 
 export default {
   async fetch(request, env) {
-    const backend = (env && env.BACKEND_URL) || DEFAULT_BACKEND;
-    const session = (env && env.BACKEND_SESSION) || DEFAULT_SESSION;
-
     const url = new URL(request.url);
-    // v162.1 — anonymous "/" → "/landing": the app's middleware rewrite of
-    // "/" is treated as a CROSS-ORIGIN rewrite behind this proxy (forwarded
-    // https) and Next 16 then proxies it to itself with a broken TLS scheme
-    // ("Failed to proxy https://localhost:3000/landing"). Rewriting here at
-    // the edge avoids that entire class of bug; signed-in users keep their
-    // real dashboard (session cookie present → pass through untouched).
-    const hasSession = /(?:^|;\s*)ca_session=/.test(request.headers.get("cookie") || "");
-    if (url.pathname === "/" && request.method === "GET" && !hasSession) {
-      url.pathname = "/landing";
-    }
-    const target = backend.replace(/\/+$/, "") + url.pathname + url.search;
 
-    const headers = new Headers();
-    for (const [k, v] of request.headers.entries()) {
-      const key = k.toLowerCase();
-      if (HOP_HEADERS.has(key)) continue;
-      if (key === "x-forwarded-host" || key === "x-forwarded-proto") continue;
-      headers.set(k, v);
-    }
-    // Session affinity for the sandbox gateway + preserve the public host
-    // so the app logs/links the pages.dev domain the visitor actually used.
-    headers.set("x-session-id", session);
-    headers.set("x-forwarded-host", url.host);
-    headers.set("x-forwarded-proto", "https");
-
-    let body;
-    if (!["GET", "HEAD"].includes(request.method)) {
-      const buf = await request.arrayBuffer();
-      if (buf.byteLength > 0) body = buf;
-    }
-
-    let resp;
-    try {
-      resp = await fetch(target, {
-        method: request.method,
-        headers,
-        body,
-        redirect: "manual",
+    if (url.pathname === "/__door") {
+      const origin = (await originFrom(env)) || DEFAULT_BACKENDS[0];
+      let status = 0;
+      try {
+        const r = await fetch(origin.replace(/\/$/, "") + "/api/version", {
+          signal: AbortSignal.timeout(8000),
+        });
+        status = r.status;
+      } catch (e) {
+        status = -1;
+      }
+      return Response.json({
+        ok: status === 200,
+        origin,
+        candidates: candidates(await originFrom(env)),
+        backendStatus: status,
+        at: new Date().toISOString(),
       });
-    } catch (err) {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          error:
-            "Vortex backend is waking up or unreachable. Open the Vortex chat session once (the app auto-boots), then reload this page.",
-          hint: String(err && err.message),
-        }),
-        {
-          status: 502,
-          headers: { "content-type": "application/json", "retry-after": "10" },
+    }
+
+    const primary = await originFrom(env);
+    const list = candidates(primary);
+    let lastResponse = null;
+    let lastError = null;
+
+    for (const origin of list) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await forward(request.clone(), origin);
+          if (!RETRY_STATUS.has(response.status)) return response;
+          lastResponse = response;
+        } catch (e) {
+          lastError = e;
         }
-      );
+      }
     }
 
-    const out = new Headers();
-    for (const [k, v] of resp.headers.entries()) {
-      const key = k.toLowerCase();
-      if (HOP_HEADERS.has(key)) continue;
-      if (key === "content-security-policy" || key === "content-security-policy-report-only") continue;
-      if (key === "content-length") continue;
-      out.append(k, v);
-    }
-    out.set("x-vortex-proxy", "pages");
-
-    return new Response(resp.body, {
-      status: resp.status,
-      statusText: resp.statusText,
-      headers: out,
-    });
+    if (lastResponse) return lastResponse;
+    return new Response(
+      `Vortex backend unreachable${lastError ? `: ${lastError.message}` : ""}`,
+      { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } },
+    );
   },
 };

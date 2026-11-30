@@ -14,9 +14,10 @@
 
 ## Hosting on Altare sandbox (deploy/altare)
 
-Always-on host: the sandbox keeps running with no idle pause. Full write-up in
-`deploy/altare/README.md`; current public address comes from
-`ALTARE_TOKEN=… deploy/altare/status.sh`.
+Always-on host: the sandbox keeps running with no idle pause. Share
+<https://vortex-cloud-agent-dti.pages.dev> — a Pages worker that proxies to whatever tunnel the sandbox
+currently has (origin in KV `vortex-backend` key `url`, updated by `boot.sh`).
+`ALTARE_TOKEN=… deploy/altare/status.sh` prints the tunnel behind it.
 
 - Sandbox `vortex` (`e12b7b40-f1bd-48b5-a90d-6d7b30f5fe8b`), server dir
   `/home/container`, 4 GB RAM / 125% CPU / 20 GB disk.

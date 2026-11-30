@@ -83,6 +83,28 @@ from the environment before calling `altr`, otherwise the CLI picks the token an
 the tunnel fails again. A quick tunnel keeps its address on later runs as long as
 it is used within 30 days.
 
+### The public door
+
+`https://vortex-cloud-agent-dti.pages.dev` is a Pages project (`vortex-cloud-agent`) running
+`deploy/pages-dist/_worker.js` in Advanced Mode:
+
+- It forwards every method, header, cookie and body to the origin, so login,
+  register and admin POSTs behave exactly like the app.
+- The origin is read from KV (`vortex-backend`, key `url`, binding `BACKEND`)
+  with a 30 second in-memory cache. `boot.sh` writes the address on every boot,
+  so the door follows the tunnel automatically.
+- The tunnel drops a connection now and then (502 with no body), so each origin
+  is tried three times before the worker gives up.
+- `GET /__door` answers with the origin in use and whether it is healthy.
+
+Deploy the worker after editing it:
+
+```bash
+CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… \
+  ./node_modules/.bin/wrangler pages deploy deploy/pages-dist \
+  --project-name=vortex-cloud-agent --branch=main --commit-dirty=true
+```
+
 ## Traps found the hard way
 
 - **The root filesystem is read-only.** `apt-get`, `/usr/local` and `/root` all

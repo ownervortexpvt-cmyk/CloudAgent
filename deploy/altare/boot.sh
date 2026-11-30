@@ -52,10 +52,24 @@ else
   start_cloudflared
 fi
 
+# The public door (vortex-cloud-agent-dti.pages.dev) reads its origin from KV,
+# so publish whatever address this boot got. Harmless when it is unchanged.
+sync_door() {
+  local addr="$1"
+  [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] || return 0
+  curl -fsS -m 20 -X PUT \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    -H "Content-Type: text/plain" --data "$addr" \
+    "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces/${VORTEX_KV_NAMESPACE:-e16a5739ca33443ca14ffcd9c655a3ac}/values/url" \
+    >/dev/null && echo "[boot] door origin updated → $addr"
+}
+
 sleep 25
-url=$(grep -oE 'https://[a-z0-9-]+\.(trycloudflare\.com|go\.altare\.global)' "$TUNNEL_LOG" | head -1)
+url=$(grep -oE 'https://[a-z0-9-]+\.(trycloudflare\.com|go\.altare\.global)' "$TUNNEL_LOG" | tail -1)
+[ -n "$url" ] && sync_door "$url"
 if [ -n "$url" ]; then
   echo "[boot] PUBLIC URL: $url"
+  echo "[boot] DOOR: https://vortex-cloud-agent-dti.pages.dev"
 else
   echo "[boot] no public url yet — tail $TUNNEL_LOG"
   grep -oE 'https://[^ ]*console[^ ]*' "$TUNNEL_LOG" | head -3

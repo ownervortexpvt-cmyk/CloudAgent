@@ -11,8 +11,8 @@
 
 | | |
 |:---:|:---|
-| **[⬡ OPEN VORTEX CLOUD AGENT](https://vortex-cloud-agent.pages.dev/)** | Live platform |
-| **[⑂ OPEN CODEHUB](https://vortex-cloud-agent.pages.dev/dashboard)** | Private · owner login required |
+| **[⬡ OPEN VORTEX CLOUD AGENT](https://vortex-cloud-agent-dti.pages.dev/)** | Live platform |
+| **[⑂ OPEN CODEHUB](https://vortex-cloud-agent-dti.pages.dev/dashboard)** | Private · owner login required |
 
 <br>
 
@@ -91,6 +91,6 @@ db/                 SQLite (snapshot-guarded, not committed)
 
 <div align="center">
 
-**[⬡ Open Platform](https://vortex-cloud-agent.pages.dev/)** · **[⑂ Open CODEHUB](https://vortex-cloud-agent.pages.dev/dashboard)** · **[◈ Landing](https://vortex-cloud-agent.pages.dev/landing)**
+**[⬡ Open Platform](https://vortex-cloud-agent-dti.pages.dev/)** · **[⑂ Open CODEHUB](https://vortex-cloud-agent-dti.pages.dev/dashboard)** · **[◈ Landing](https://vortex-cloud-agent-dti.pages.dev/landing)**
 
 </div>
