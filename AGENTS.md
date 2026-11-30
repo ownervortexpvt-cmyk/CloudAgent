@@ -53,3 +53,28 @@ currently has (origin in KV `vortex-backend` key `url`, updated by `boot.sh`).
 - Traps: `npx next` upgrades silently, `pkill -f "node server.js"` kills your own
   exec session, and `baseUrl` is required in tsconfig for the `@/*` alias on stock
   toolchains.
+
+## Uptime: the tunnel is the weak link (2026-11-30)
+
+- The Altare tunnel drops its edge connection every few minutes; every request in
+  that window returns a bare `502` in 0 s. A visitor sees "Could not sign in (502)".
+  `boot.sh` therefore opens two tunnels (`TUNNEL_COUNT=2`), keeps their PIDs in
+  `.tunnel-N.pid`, and publishes the addresses that answer at boot as a
+  comma-separated KV value. `deploy/pages-dist/_worker.js` splits that list and
+  retries each origin five times with backoff.
+- `boot.sh` takes a `flock` on `.boot.lock`. Without it, an overlapping boot stacks
+  tunnel processes (that happened: dozens of `altr tunnel` children).
+- `altr` daemonises, so `pgrep -f "altr tunnel"` is not a reliable liveness check;
+  use the pidfile.
+- Altare refuses to start a server while the node disk is over 90 %
+  (`{"queued":true,"kind":"disk"}`). The start runs later on its own. Meanwhile the
+  door can point at the Upstash box to stay reachable; the next boot overwrites KV.
+- `GET /tenants/{team}/servers/{app}` is refused for API tokens
+  (`TOKEN_ROUTE_NOT_ALLOWED`); the power and files routes work.
+- CodeHub (the in-app git) is only reachable while the dev server runs:
+  `next dev -p 12000`, then push to
+  `http://x:$ECOSYSTEM_GIT_TOKEN@127.0.0.1:12000/api/ecosystem-git/vortex-ecosystem.git`.
+- GitHub: the configured `GITHUB_TOKEN` (`alihonab189-bit`) can read
+  `ownervortexpvt-cmyk/CloudAgent` but not push, and cannot create repositories
+  ("Resource not accessible by integration"). A backup push needs write access for
+  that account or a token with `repo` scope.
