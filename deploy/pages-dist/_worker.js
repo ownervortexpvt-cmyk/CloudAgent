@@ -78,21 +78,27 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === "/__door") {
-      const origin = (await originFrom(env)) || DEFAULT_BACKENDS[0];
-      let status = 0;
-      try {
-        const r = await fetch(origin.replace(/\/$/, "") + "/api/version", {
-          signal: AbortSignal.timeout(8000),
-        });
-        status = r.status;
-      } catch (e) {
-        status = -1;
+      const primary = await originFrom(env);
+      const list = candidates(primary);
+      const checks = [];
+      for (const origin of list) {
+        let status = 0;
+        try {
+          const r = await fetch(origin.replace(/\/$/, "") + "/api/version", {
+            signal: AbortSignal.timeout(8000),
+          });
+          status = r.status;
+        } catch (e) {
+          status = -1;
+        }
+        checks.push({ origin, status });
       }
+      const healthy = checks.filter((c) => c.status === 200);
       return Response.json({
-        ok: status === 200,
-        origin,
-        candidates: candidates(await originFrom(env)),
-        backendStatus: status,
+        ok: healthy.length > 0,
+        origin: healthy[0]?.origin || list[0],
+        candidates: list,
+        checks,
         at: new Date().toISOString(),
       });
     }
