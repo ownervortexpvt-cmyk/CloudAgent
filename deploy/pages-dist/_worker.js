@@ -47,8 +47,12 @@ async function originFrom(env) {
 }
 
 function candidates(primary) {
-  const list = primary ? [primary, ...DEFAULT_BACKENDS] : [...DEFAULT_BACKENDS];
-  return [...new Set(list)];
+  // KV holds a comma-separated list: every tunnel that answered at boot.
+  const fromKv = String(primary || "")
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  return [...new Set([...fromKv, ...DEFAULT_BACKENDS])];
 }
 
 async function forward(request, origin) {
@@ -99,7 +103,7 @@ export default {
     let lastError = null;
 
     for (const origin of list) {
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 5; attempt++) {
         try {
           const response = await forward(request.clone(), origin);
           if (!RETRY_STATUS.has(response.status)) return response;
@@ -107,6 +111,8 @@ export default {
         } catch (e) {
           lastError = e;
         }
+        // The tunnel blips last a moment, so give it one before trying again.
+        await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
       }
     }
 

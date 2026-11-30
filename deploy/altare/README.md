@@ -83,6 +83,13 @@ from the environment before calling `altr`, otherwise the CLI picks the token an
 the tunnel fails again. A quick tunnel keeps its address on later runs as long as
 it is used within 30 days.
 
+`boot.sh` opens **two** tunnels (`TUNNEL_COUNT`, default 2) and publishes every
+address that answers at boot, comma separated. One tunnel drops its edge
+connection every few minutes; during that window each request fails instantly
+with a bare `502` (0 s, no body). Two independent tunnels turn that into a rare
+double failure instead of a visible error. PIDs live in `.tunnel-N.pid`, and a
+`flock` on `.boot.lock` keeps overlapping boots from stacking tunnels.
+
 ### The public door
 
 `https://vortex-cloud-agent-dti.pages.dev` is a Pages project (`vortex-cloud-agent`) running
@@ -94,8 +101,28 @@ it is used within 30 days.
   with a 30 second in-memory cache. `boot.sh` writes the address on every boot,
   so the door follows the tunnel automatically.
 - The tunnel drops a connection now and then (502 with no body), so each origin
-  is tried three times before the worker gives up.
+  is tried five times with a short backoff, and every origin in the KV list is
+  tried before the worker gives up.
+- The KV value may be a comma-separated list; the worker splits it into
+  candidate origins.
 - `GET /__door` answers with the origin in use and whether it is healthy.
+
+### When the sandbox will not start
+
+Altare refuses to start a server while the node disk is above 90 %
+(`queued`, `kind: disk`). That is a platform condition, not an app fault: the
+start stays queued and runs on its own once the node frees space. While it is
+queued, point KV at the Upstash box (`deploy/upstash-box`) so the door keeps
+answering:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: text/plain' \
+  --data "https://stirring-horse-10530-3000.preview.box.upstash.com" \
+  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces/e16a5739ca33443ca14ffcd9c655a3ac/values/url"
+```
+
+The next `boot.sh` overwrites the value with the live tunnel, so the door returns
+to the sandbox by itself.
 
 Deploy the worker after editing it:
 
