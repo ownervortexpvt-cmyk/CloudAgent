@@ -1,4 +1,20 @@
 #!/usr/bin/env bash
+# Re-entered as "boot.sh --watch-only" by the watchdog child.
+if [ "${1:-}" = "--watch-only" ]; then
+  BASE=/home/container
+  [ -d "$BASE/vortex" ] || BASE=$(cd "$(dirname "$0")" && pwd)
+  TUNNEL_LOG="$BASE/tunnel.log"
+  URL_STATE="$BASE/tunnel-urls"
+  TUNNEL_COUNT=${TUNNEL_COUNT:-2}
+  OFF=0
+  eval "$(sed -n '/^start_tunnel()/,/^}/p' "$0")"
+  eval "$(sed -n '/^sync_door()/,/^}/p' "$0")"
+  eval "$(sed -n '/^collect_urls()/,/^}/p' "$0")"
+  eval "$(sed -n '/^publish()/,/^}/p' "$0")"
+  eval "$(sed -n '/^watch_tunnels()/,/^}/p' "$0")"
+  watch_tunnels
+  exit 0
+fi
 # Sandbox entrypoint, started by the app's startup command:
 #   nohup bash ./boot.sh > ./boot.log 2>&1 & exec ./.sandbox/start.sh
 # Builds/starts the app, then gets a public HTTPS address.
@@ -86,18 +102,58 @@ sync_door() {
     >/dev/null && echo "[boot] door origin updated → $addr"
 }
 
-sleep 15
 # Keep only addresses that answer right now; a restart can leave dead ones behind.
-live=""
-for u in $( { tail -c +$((OFF+1)) "$TUNNEL_LOG" 2>/dev/null; cat "$URL_STATE" 2>/dev/null; } \
-  | grep -oE 'https://[a-z0-9-]+\.(trycloudflare\.com|go\.altare\.global)' | awk '!seen[$0]++' | head -4 ); do
-  if curl -fsS -o /dev/null -m 8 "$u/api/version" 2>/dev/null; then
-    live="${live:+$live,}$u"
+collect_urls() {
+  local live=""
+  for u in $( { tail -c +$((OFF+1)) "$TUNNEL_LOG" 2>/dev/null; cat "$URL_STATE" 2>/dev/null; } \
+    | grep -oE 'https://[a-z0-9-]+\.(trycloudflare\.com|go\.altare\.global)' | awk '!seen[$0]++' | head -4 ); do
+    if curl -fsS -o /dev/null -m 8 "$u/api/version" 2>/dev/null; then
+      live="${live:+$live,}$u"
+    fi
+  done
+  printf '%s' "$live"
+}
+
+publish() {
+  local live
+  live="$(collect_urls)"
+  printf '%s\n' "$live" | tr ',' '\n' | sed '/^$/d' > "$URL_STATE"
+  if [ -n "$live" ] && [ "$live" != "$(cat "$BASE/.door-url" 2>/dev/null)" ]; then
+    sync_door "$live" && printf '%s' "$live" > "$BASE/.door-url"
   fi
-done
-printf '%s\n' "$live" | tr ',' '\n' | sed '/^$/d' > "$URL_STATE"
-url="$live"
-[ -n "$url" ] && sync_door "$url"
+  printf '%s' "$live"
+}
+
+# One tunnel can drop for good (edge reset, 30 day idle expiry). Without this
+# loop the door keeps pointing at a dead address until the next boot.
+watch_tunnels() {
+  local n pidf pid fails=0
+  while :; do
+    sleep 30
+    for n in $(seq 1 "$TUNNEL_COUNT"); do
+      pidf="$BASE/.tunnel-$n.pid"; pid=$(cat "$pidf" 2>/dev/null)
+      if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        echo "[watch] tunnel $n is gone — reopening $(date -Is)"
+        start_tunnel "$n"
+      fi
+    done
+    if [ -n "$(publish)" ]; then fails=0; else
+      fails=$((fails+1))
+      echo "[watch] no live tunnel (attempt $fails) $(date -Is)"
+      if [ "$fails" -ge 3 ]; then
+        for n in $(seq 1 "$TUNNEL_COUNT"); do
+          pid=$(cat "$BASE/.tunnel-$n.pid" 2>/dev/null)
+          [ -n "$pid" ] && kill "$pid" 2>/dev/null
+          rm -f "$BASE/.tunnel-$n.pid"
+        done
+        fails=0
+      fi
+    fi
+  done
+}
+
+sleep 15
+url="$(publish)"
 if [ -n "$url" ]; then
   echo "[boot] PUBLIC URL(S): $url"
   echo "[boot] DOOR: https://vortex-cloud-agent-dti.pages.dev"
@@ -105,4 +161,15 @@ else
   echo "[boot] no public url yet — tail $TUNNEL_LOG"
   grep -oE 'https://[^ ]*console[^ ]*' "$TUNNEL_LOG" | head -3
 fi
+
+if [ "${TUNNEL_WATCH:-1}" = "1" ]; then
+  if [ -f "$BASE/.watch.pid" ] && kill -0 "$(cat "$BASE/.watch.pid")" 2>/dev/null; then
+    echo "[boot] watchdog already running"
+  else
+    nohup bash -c 'source "$0" --watch-only' "$0" >/dev/null 2>&1 &
+    echo $! > "$BASE/.watch.pid"
+    echo "[boot] watchdog started (pid $!)"
+  fi
+fi
+
 echo "=== boot done $(date -Is) ==="

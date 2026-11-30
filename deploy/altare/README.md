@@ -107,23 +107,6 @@ double failure instead of a visible error. PIDs live in `.tunnel-N.pid`, and a
   candidate origins.
 - `GET /__door` answers with the origin in use and whether it is healthy.
 
-### When the sandbox will not start
-
-Altare refuses to start a server while the node disk is above 90 %
-(`queued`, `kind: disk`). That is a platform condition, not an app fault: the
-start stays queued and runs on its own once the node frees space. While it is
-queued, point KV at the Upstash box (`deploy/upstash-box`) so the door keeps
-answering:
-
-```bash
-curl -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: text/plain' \
-  --data "https://stirring-horse-10530-3000.preview.box.upstash.com" \
-  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces/e16a5739ca33443ca14ffcd9c655a3ac/values/url"
-```
-
-The next `boot.sh` overwrites the value with the live tunnel, so the door returns
-to the sandbox by itself.
-
 Deploy the worker after editing it:
 
 ```bash

@@ -35,25 +35,6 @@ currently has (origin in KV `vortex-backend` key `url`, updated by `boot.sh`).
   `sed -i` fails silently so rewrite `.env` instead, and Python `urllib` gets a
   Cloudflare 1010 while `curl` works.
 
-## Hosting on Upstash Box (deploy/upstash-box)
-
-`UPSTASH_BOX_ID=stirring-horse-10530`, public URL
-`https://stirring-horse-10530-3000.preview.box.upstash.com`.
-
-- Free plan: 10 boxes, 5 CPU hours/month, no card. `keepAlive` is paid-only (403).
-- A paused box wakes on the next HTTPS request (~2s) and the platform init script
-  reruns `/workspace/home/vortex/start.sh`, which is what makes the site reachable
-  24/7 without paying for a running server.
-- Ship code with `deploy/upstash-box/deploy.mjs --rebuild`; never edit files inside
-  the box by hand, a rebuild overwrites them.
-- The box DB is its own SQLite file (`/workspace/home/vortex/db/custom.db`). It is
-  empty on first deploy; transferring the sandbox DB means moving user personal data
-  to Upstash's AWS us-east-1, so ask the owner first.
-- The root lockfile is not usable in the box (`npm ci` fails); use `npm install`.
-- Traps: `npx next` upgrades silently, `pkill -f "node server.js"` kills your own
-  exec session, and `baseUrl` is required in tsconfig for the `@/*` alias on stock
-  toolchains.
-
 ## Uptime: the tunnel is the weak link (2026-11-30)
 
 - The Altare tunnel drops its edge connection every few minutes; every request in
