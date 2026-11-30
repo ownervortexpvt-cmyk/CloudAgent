@@ -34,7 +34,11 @@ mkdir -p "$ROOT/shared/db" "$ROOT/shared/uploads" "$ROOT/shared/projects" /var/l
 chown -R "$APP_USER:$APP_USER" "$ROOT" /var/log/vortex
 
 say "3/7 code"
-if [ -d "$ROOT/current/.git" ]; then
+if [ "${SKIP_CLONE:-0}" = "1" ]; then
+  # go-live.sh already unpacked the tree here; nothing to fetch.
+  mkdir -p "$ROOT/current"
+  chown -R "$APP_USER:$APP_USER" "$ROOT/current"
+elif [ -d "$ROOT/current/.git" ]; then
   sudo -u "$APP_USER" git -C "$ROOT/current" fetch --depth=1 origin "$BRANCH"
   sudo -u "$APP_USER" git -C "$ROOT/current" reset --hard "origin/$BRANCH"
 else

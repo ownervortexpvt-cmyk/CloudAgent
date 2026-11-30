@@ -51,3 +51,4 @@ db-rescue/
 # local nightly snapshots (never commit databases)
 backups/
 *.db.gz
+.deploy/
