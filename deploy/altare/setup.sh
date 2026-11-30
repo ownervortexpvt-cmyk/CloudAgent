@@ -1,59 +1,65 @@
 #!/usr/bin/env bash
-# Run as root inside a fresh Altare sandbox (Ubuntu 24.04 / Debian 13).
-#   scp /tmp/vortex-app.tgz root@<sandbox>:~ && ssh root@<sandbox> 'bash -s' < deploy/altare/setup.sh
-# Installs Node 22, unpacks the app, builds it, and starts it under a supervisor
-# that restarts the server if it ever exits.
-set -euo pipefail
+# Vortex on an Altare sandbox. Path-agnostic on purpose: the sandbox's server
+# directory is not mounted at / inside the container, so everything is resolved
+# from the directory this script lives in.
+#   bash ./setup.sh          # build if needed, then make sure the app runs
+set -uo pipefail
 
-APP_DIR=${APP_DIR:-/root/vortex}
+BASE=$(cd "$(dirname "$0")" && pwd)
+APP_DIR=${APP_DIR:-$BASE/vortex}
 PORT=${PORT:-3000}
 NODE_VERSION=${NODE_VERSION:-22.20.0}
+echo "[setup] base=$BASE app=$APP_DIR node_version=$NODE_VERSION"
 
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 20 ]; then
-  echo "== node $NODE_VERSION =="
-  apt-get update -qq && apt-get install -y -qq curl xz-utils >/dev/null
+# The sandbox root filesystem is read-only, so node goes next to the app.
+NODE_DIR=${NODE_DIR:-$BASE/node}
+if [ ! -x "$NODE_DIR/bin/node" ]; then
+  echo "[setup] installing node $NODE_VERSION into $NODE_DIR"
   arch=$(uname -m); case "$arch" in x86_64) a=x64 ;; aarch64) a=arm64 ;; *) echo "unsupported $arch"; exit 1 ;; esac
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.xz" -o /tmp/node.tar.xz
-  tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+  url="https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.gz"
+  curl -fsSL "$url" -o "$BASE/node.tar.gz" || exit 1
+  mkdir -p "$NODE_DIR"
+  tar -xzf "$BASE/node.tar.gz" -C "$NODE_DIR" --strip-components=1 || exit 1
+  rm -f "$BASE/node.tar.gz"
 fi
-node -v
+export PATH="$NODE_DIR/bin:$PATH"
+echo "[setup] node $(node -v)"
 
-if [ -f "$APP_DIR/.next/standalone/server.js" ] && [ "${FORCE:-0}" != "1" ]; then
-  echo "== already built ($APP_DIR) — skipping install/build, set FORCE=1 to rebuild =="
-  exit 0
+DB_URL="file:$APP_DIR/db/custom.db"
+if [ ! -f "$APP_DIR/.next/standalone/server.js" ]; then
+  if [ ! -d "$APP_DIR/node_modules" ]; then
+    echo "[setup] unpack"
+    rm -rf "$APP_DIR" && mkdir -p "$APP_DIR"
+    tar xzf "$BASE/vortex-app.tgz" -C "$APP_DIR" || exit 1
+  fi
+  cd "$APP_DIR" || exit 1
+  mkdir -p db projects
+  # Rewrite rather than sed in place: sed -i silently fails on this filesystem.
+  grep -v -E '^(DATABASE_URL|PROJECTS_DIR)=' "$BASE/vortex.env" > .env
+  echo "DATABASE_URL=$DB_URL" >> .env
+  echo "PROJECTS_DIR=$APP_DIR/projects" >> .env
+  echo "[setup] env: $(grep -c . .env) lines, db=$DB_URL"
+  export DATABASE_URL="$DB_URL"
+  # NODE_ENV=production is in the env file and would skip devDependencies, which
+  # the build needs (tailwind, postcss, typescript).
+  echo "[setup] npm install (including dev deps)"
+  NODE_ENV=development npm install --include=dev --no-audit --no-fund 2>&1 | tail -4
+  npx --no-install prisma generate || exit 1
+  npx --no-install prisma db push --skip-generate || exit 1
+  echo "[setup] next build"
+  DEPLOY_BUILD=1 ./node_modules/.bin/next build --webpack || exit 1
+  cp -r .next/static .next/standalone/.next/
+  cp -r public .next/standalone/
+  cp .env .next/standalone/.env
+  mkdir -p .next/standalone/db
+  echo "[setup] BUILD_OK"
+else
+  echo "[setup] already built"
 fi
-
-echo "== unpack =="
-rm -rf "$APP_DIR" && mkdir -p "$APP_DIR"
-tar xzf /root/vortex-app.tgz -C "$APP_DIR"
-cd "$APP_DIR"
-mkdir -p db projects
-[ -f .env ] || { [ -f /vortex.env ] && cp /vortex.env .env; }
-
-if [ ! -f .env ]; then
-  echo "!! $APP_DIR/.env missing — copy it up first, then rerun" >&2
-  exit 1
-fi
-# The sandbox owns its own database file.
-sed -i "s#^DATABASE_URL=.*#DATABASE_URL=file:$APP_DIR/db/custom.db#" .env
-grep -q '^PROJECTS_DIR=' .env || echo "PROJECTS_DIR=$APP_DIR/projects" >> .env
-sed -i "s#^PORT=.*#PORT=$PORT#" .env
-
-echo "== install =="
-npm install --no-audit --no-fund
-npx --no-install prisma generate
-npx --no-install prisma db push --skip-generate
-
-echo "== build =="
-DEPLOY_BUILD=1 ./node_modules/.bin/next build --webpack
-cp -r .next/static .next/standalone/.next/
-cp -r public .next/standalone/
-cp .env .next/standalone/.env
-mkdir -p .next/standalone/db
 
 cat > "$APP_DIR/supervise.sh" <<'SUP'
 #!/usr/bin/env bash
-APP_DIR=${APP_DIR:-/root/vortex}
+APP_DIR=${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}
 PORT=${PORT:-3000}
 cd "$APP_DIR/.next/standalone" || exit 1
 while true; do
@@ -65,16 +71,14 @@ done
 SUP
 chmod +x "$APP_DIR/supervise.sh"
 
-pkill -f "vortex/.next/standalone" 2>/dev/null || true
-sleep 1
-APP_DIR="$APP_DIR" PORT="$PORT" nohup "$APP_DIR/supervise.sh" > "$APP_DIR/supervisor.log" 2>&1 &
-sleep 12
-curl -s -o /dev/null -w "local http=%{http_code}\n" "http://127.0.0.1:$PORT/"
-
-# Survive a sandbox reboot, where available.
-if command -v crontab >/dev/null 2>&1; then
-  (crontab -l 2>/dev/null | grep -v 'vortex/supervise.sh'; \
-   echo "@reboot APP_DIR=$APP_DIR PORT=$PORT nohup $APP_DIR/supervise.sh > $APP_DIR/supervisor.log 2>&1 &") | crontab -
-  echo "cron @reboot installed"
+if ! pgrep -f "vortex/supervise.sh" >/dev/null 2>&1; then
+  APP_DIR="$APP_DIR" PORT="$PORT" nohup "$APP_DIR/supervise.sh" >> "$BASE/supervisor.log" 2>&1 &
+  echo "[setup] supervisor started"
 fi
-echo "done — app on 0.0.0.0:$PORT, logs: $APP_DIR/server.log"
+
+for _ in $(seq 1 30); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$PORT/" || true)
+  if [ "$code" = "200" ]; then echo "[setup] app up on :$PORT (200)"; break; fi
+  sleep 3
+done
+echo "[setup] done — app on 0.0.0.0:$PORT"

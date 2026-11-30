@@ -77,7 +77,8 @@ const keep = local.split('\n')
   .filter(l => /^[A-Z0-9_]+=/.test(l))
   .filter(l => !/^(ALTARE_TOKEN|UPSTASH_BOX_API_KEY|VORTEX_LIVE_DIR|VORTEX_GIT_DIR|VORTEX_STATE_DIR|PORT|HOSTNAME|NODE_ENV|PUBLIC_URL|PROJECTS_DIR|DATABASE_URL)=/.test(l))
   .join('\n')
-const env = `${keep}
+const env = `ALTARE_TOKEN=${TOKEN}
+${keep}
 DATABASE_URL=file:/root/vortex/db/custom.db
 NODE_ENV=production
 PORT=${PORT}
@@ -87,16 +88,20 @@ PROJECTS_DIR=/root/vortex/projects
 await api(`/tenants/${team}/servers/${app}/files/write`, {
   method: 'POST', body: JSON.stringify({ path: '/vortex.env', content: env }),
 })
-const setup = readFileSync(new URL('./setup.sh', import.meta.url), 'utf8')
-await api(`/tenants/${team}/servers/${app}/files/write`, {
-  method: 'POST', body: JSON.stringify({ path: '/setup.sh', content: setup }),
-})
+for (const [name, path] of [['setup.sh', '/setup.sh'], ['boot.sh', '/boot.sh']]) {
+  const body = readFileSync(new URL(`./${name}`, import.meta.url), 'utf8')
+  await api(`/tenants/${team}/servers/${app}/files/write`, {
+    method: 'POST', body: JSON.stringify({ path, content: body }),
+  })
+}
 
 console.log('== point startup at the installer ==')
+const current = await api(`/tenants/${team}/servers/${app}/startup`)
 await api(`/tenants/${team}/servers/${app}/startup`, {
   method: 'PATCH',
   body: JSON.stringify({
-    startup: 'bash /setup.sh; exec bash /root/vortex/supervise.sh',
+    startup: 'bash /boot.sh; exec ./.sandbox/start.sh',
+    dockerImage: current.dockerImage,
   }),
 })
 
@@ -115,6 +120,11 @@ for (let i = 0; i < 60; i++) {
   console.log(`[${i}] ${tail.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 160)}`)
   if (marker) { console.log(marker[0]); break }
 }
+
+const tunnel = await api(`/tenants/${team}/servers/${app}/files/contents?path=/root/tunnel.log`)
+  .then(r => (r.content || '').match(/https:\/\/[a-z0-9-]+\.go\.altare\.global/))
+  .catch(() => null)
+if (tunnel) console.log('TUNNEL:', tunnel[0])
 
 const details = await api(`/tenants/${team}/servers/${app}/details`)
 console.log('address:', details.ip || '(no port yet)')
