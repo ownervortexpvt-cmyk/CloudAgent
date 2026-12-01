@@ -55,7 +55,9 @@ currently has (origin in KV `vortex-backend` key `url`, updated by `boot.sh`).
 - CodeHub (the in-app git) is only reachable while the dev server runs:
   `next dev -p 12000`, then push to
   `http://x:$ECOSYSTEM_GIT_TOKEN@127.0.0.1:12000/api/ecosystem-git/vortex-ecosystem.git`.
-- GitHub: the configured `GITHUB_TOKEN` (`alihonab189-bit`) can read
-  `ownervortexpvt-cmyk/CloudAgent` but not push, and cannot create repositories
-  ("Resource not accessible by integration"). A backup push needs write access for
-  that account or a token with `repo` scope.
+- GitHub: the owner pasted a classic PAT for `ownervortexpvt-cmyk`
+  (scopes `repo`, `workflow`, `admin:org`); it is kept at `/workspace/.gh_token`
+  (outside the repo, never committed). With it `fix/restore-runtime` pushes to
+  `ownervortexpvt-cmyk/CloudAgent` and `deploy/joy/bootstrap.sh` can clone that
+  branch directly. The default `GITHUB_TOKEN` (`alihonab189-bit`) is still
+  read-only, so use the file when a push is needed.
