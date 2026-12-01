@@ -78,9 +78,9 @@ ENV
 fi
 
 say "4/7 build"
-sudo -u "$APP_USER" npm install --no-audit --no-fund
+sudo -u "$APP_USER" npm install --include=dev --no-audit --no-fund
 sudo -u "$APP_USER" npx prisma generate
-sudo -u "$APP_USER" env DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 npx next build
+sudo -u "$APP_USER" env DEPLOY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 npx next build --webpack
 sudo -u "$APP_USER" bash -c "cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/ && cp -r prisma .next/standalone/"
 # data lives in shared/, the standalone dir only symlinks to it
 rm -rf .next/standalone/db .next/standalone/uploads .next/standalone/projects
